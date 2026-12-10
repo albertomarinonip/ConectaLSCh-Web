@@ -24,7 +24,7 @@ function loadSettings(){
 function saveSettings(){try{localStorage.setItem('conectalsch-deletreo-ajustes',JSON.stringify(settings))}catch{}}
 
 // ---------- interfaz ----------
-function status(msg,bad=false){const el=$('#status');el.textContent=msg;el.style.color=bad?'var(--red)':'var(--mint)'}
+function status(msg,bad=false){const el=$('#status');el.textContent=msg;el.style.color=bad?'var(--red)':'var(--cobalt)'}
 function counts(){const c=new Map();for(const e of examples)c.set(e.label,(c.get(e.label)||0)+1);return c}
 function renderText(){$('#text').textContent=text}
 function renderLetters(){
@@ -83,9 +83,9 @@ function draw(lm){
   const w=video.videoWidth,h=video.videoHeight;if(canvas.width!==w){canvas.width=w;canvas.height=h}
   ctx.clearRect(0,0,w,h);if(!lm)return;
   const E=[[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
-  ctx.strokeStyle='#ffffffdd';ctx.lineWidth=Math.max(2,w/320);ctx.beginPath();
+  ctx.strokeStyle='#ffffffee';ctx.lineWidth=Math.max(2,w/320);ctx.beginPath();
   for(const [a,b] of E){ctx.moveTo(lm[a].x*w,lm[a].y*h);ctx.lineTo(lm[b].x*w,lm[b].y*h)}ctx.stroke();
-  ctx.fillStyle='#88ebd1';for(const p of lm){ctx.beginPath();ctx.arc(p.x*w,p.y*h,Math.max(3,w/200),0,7);ctx.fill()}
+  ctx.fillStyle='#6f8cff';for(const p of lm){ctx.beginPath();ctx.arc(p.x*w,p.y*h,Math.max(3,w/200),0,7);ctx.fill()}
 }
 
 function loop(){
