@@ -40,9 +40,9 @@ export class MotionEventSegmenter {
       if(this.activeCount>=2 && time-this.activeSince>=50){this.state='MOVING';this.startedAt=this.pre[0].time;this.event=this.pre.slice();this.quietSince=null}
     }else{
       this.event.push(obs);
-      if(activity<=.016)this.quietSince??=time;else this.quietSince=null;
+      if(activity<=.022)this.quietSince??=time;else this.quietSince=null;
       const duration=time-this.startedAt;
-      if(duration>=260&&this.quietSince!==null&&time-this.quietSince>=180&&this.event.length>=8){
+      if(duration>=260&&this.quietSince!==null&&time-this.quietSince>=240&&this.event.length>=8){
         const frames=this.event.slice(),completed={reason:'settled',frames,id:frames[0].time+':'+frames.at(-1).time};
         this.reset();this.prev=obs;return {state:'COMPLETE',activity,completed};
       }

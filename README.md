@@ -1,17 +1,21 @@
 # ConectaLSCh
 
-Prototipo web (PWA) para comunicación con lengua de señas chilena: **señas → texto y voz**, **voz → subtítulos**.
-Estado: alfa. Reconocimiento experimental por ejemplos; aún no hay un modelo LSCh entrenado.
+Prototipo web (PWA) para comunicación con lengua de señas chilena: **señas → texto y voz**, **voz → subtítulos**, y **deletreo con el alfabeto manual**.
+Estado: alfa. El reconocimiento aprende de los ejemplos que grabas tú; aún no hay un modelo LSCh entrenado.
+
+## Deletreo (v1.7.0)
+
+`deletreo.html`: enseñas cada letra escaneando 4 segundos mientras giras un poco la mano (unos 120 cuadros por escaneo). Después, al mantener una letra quieta, el círculo se llena y la letra se escribe. Funciona con letras de forma fija; las letras con movimiento conviene enseñarlas con la forma final.
 
 ## Estructura
 
-- Raíz: archivos de la app (`index.html`, `app.js`, módulos `.js`, `style.css`, `sw.js`, íconos). GitHub Pages los sirve desde aquí.
+- Raíz: archivos de la app. GitHub Pages los sirve desde aquí.
 - `tests/`: pruebas automáticas (`npm test`).
 - `training/`: entrenamiento Python (PyTorch → ONNX).
 - `adapters/`: adaptador ONNX (aún no conectado a la app).
 - `audit/`: datos y reportes de revisión.
 - `docs/`: arquitectura, validación, revisiones. `docs/historial/`: versiones antiguas.
-- `material/`: videos y fotos de grabaciones (no los usa la app).
+- `material/`: videos y fotos de grabaciones (no los usa la app; no se suben en el ZIP liviano).
 
 ---
 

@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0e1b2c">
+<title>Deletreo · ConectaLSCh</title>
+<link rel="icon" href="icon.svg">
+<link rel="manifest" href="manifest.webmanifest">
+<style>
+:root{--bg:#0e1b2c;--card:#14283a;--line:#2f4558;--text:#eef6f8;--muted:#a9bccb;--mint:#88ebd1;--ok:#4ad9a6;--amber:#f5b94a;--red:#ff8a80}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.app{max-width:1100px;margin:0 auto;padding:max(12px,env(safe-area-inset-top)) 16px 40px}
+header{display:flex;align-items:center;gap:12px;margin-bottom:12px}
+header a{color:var(--mint);text-decoration:none;font-weight:600;min-height:44px;display:flex;align-items:center}
+header h1{font-size:22px;margin:0;flex:1}
+header small{color:var(--muted);font-weight:500;font-size:13px}
+.output{background:#0a1522;border:2px solid #3d6b73;border-radius:18px;padding:12px 16px;min-height:72px;font-size:clamp(28px,6vw,44px);font-weight:750;letter-spacing:1px;word-break:break-word;display:flex;align-items:center}
+.output .caret{display:inline-block;width:3px;height:1em;background:var(--mint);margin-left:4px;animation:blink 1s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
+.layout{display:grid;gap:14px;margin-top:14px}
+@media(min-width:900px){.layout{grid-template-columns:1.4fr 1fr}}
+.stage{position:relative;border-radius:20px;overflow:hidden;background:#000;aspect-ratio:4/3}
+.stage video,.stage canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
+.stage::after{content:"";position:absolute;inset:0;border:4px solid var(--amber);border-radius:inherit;pointer-events:none;transition:border-color .15s}
+.stage.on::after{border-color:var(--ok)}
+.stage.idle::after{border-color:transparent}
+.badge{position:absolute;left:12px;top:12px;z-index:2;background:#000b;border:1px solid var(--line);border-radius:999px;padding:6px 12px;font-size:14px;font-weight:650}
+.ring{position:absolute;right:14px;top:14px;z-index:2;width:clamp(96px,22%,150px);aspect-ratio:1}
+.ring svg{width:100%;height:100%;transform:rotate(-90deg)}
+.ring circle{fill:none;stroke-width:9}
+.ring .track{stroke:#ffffff22}
+.ring .fill{stroke:var(--mint);stroke-linecap:round;transition:stroke-dashoffset .06s linear}
+.ring span{position:absolute;inset:0;display:grid;place-items:center;font-size:clamp(34px,7vw,56px);font-weight:800;text-shadow:0 2px 10px #000}
+.overlay{position:absolute;inset:0;z-index:3;display:none;place-content:center;text-align:center;background:#0009;font-size:clamp(28px,7vw,48px);font-weight:800;padding:16px}
+.overlay.show{display:grid}
+.overlay small{display:block;font-size:clamp(15px,3vw,20px);font-weight:600;color:#ffe2a3;margin-top:8px}
+.start{position:absolute;inset:0;z-index:4;display:grid;place-content:center;gap:12px;text-align:center;padding:20px;background:#0e1b2c}
+.start p{color:var(--muted);margin:0;max-width:420px}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:14px}
+.tabs{display:grid;grid-template-columns:1fr 1fr;gap:6px;background:#0a1522;border-radius:14px;padding:5px;margin-bottom:12px}
+.tabs button{background:transparent;color:var(--muted);border:0}
+.tabs button[aria-selected=true]{background:var(--mint);color:#06302c}
+button{min-height:48px;border-radius:12px;border:1px solid var(--line);background:#1d3448;color:var(--text);font:inherit;font-weight:650;padding:0 14px;cursor:pointer}
+button:disabled{opacity:.45;cursor:default}
+button.primary{background:linear-gradient(135deg,#88ebd1,#6fd8f2);color:#06302c;border:0;min-height:56px;font-size:17px;width:100%}
+button.danger{color:var(--red)}
+.row{display:flex;gap:8px;flex-wrap:wrap}.row>*{flex:1}
+.letters{display:grid;grid-template-columns:repeat(auto-fill,minmax(54px,1fr));gap:6px;margin:10px 0}
+.letters button{padding:0;min-height:54px;display:grid;place-items:center;line-height:1.1}
+.letters button span{font-size:11px;color:var(--muted);font-weight:500}
+.letters button.ready{background:#234b43;border-color:var(--ok)}
+.letters button.ready span{color:var(--mint)}
+.letters button[aria-pressed=true]{outline:3px solid var(--mint);outline-offset:1px}
+.current{display:flex;align-items:center;gap:14px;margin:6px 0 10px}
+.current b{font-size:54px;line-height:1;min-width:70px;text-align:center}
+.current p{margin:0;color:var(--muted);font-size:14px}
+.muted{color:var(--muted);font-size:14px}
+label{display:block;font-size:14px;color:var(--muted);margin-top:10px}
+input[type=range]{width:100%;accent-color:var(--mint);min-height:36px}
+details{margin-top:12px}
+summary{cursor:pointer;font-weight:650;min-height:44px;display:flex;align-items:center}
+.status{min-height:22px;font-size:14px;color:var(--mint);margin-top:8px}
+[hidden]{display:none!important}
+@media(min-width:1000px){html{zoom:1.15}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <a href="./" aria-label="Volver a ConectaLSCh">← Volver</a>
+    <h1>Deletreo <small>alfabeto manual · beta</small></h1>
+  </header>
+
+  <div class="output" id="output" aria-live="polite"><span id="text"></span><span class="caret"></span></div>
+
+  <div class="layout">
+    <div class="stage idle" id="stage">
+      <video id="video" playsinline muted></video>
+      <canvas id="canvas"></canvas>
+      <div class="badge" id="badge">Cámara apagada</div>
+      <div class="ring" id="ring" hidden>
+        <svg viewBox="0 0 100 100"><circle class="track" cx="50" cy="50" r="44"/><circle class="fill" id="ringFill" cx="50" cy="50" r="44" stroke-dasharray="276.5" stroke-dashoffset="276.5"/></svg>
+        <span id="ringLetter"></span>
+      </div>
+      <div class="overlay" id="overlay"></div>
+      <div class="start" id="start">
+        <div style="font-size:48px">✋</div>
+        <p>Enséñale tus letras del alfabeto manual LSCh. Después, mantén una letra quieta y se escribe sola.</p>
+        <button class="primary" id="startBtn">Activar cámara</button>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="tabs" role="tablist">
+        <button role="tab" id="tabRead" aria-selected="true">Leer</button>
+        <button role="tab" id="tabTeach" aria-selected="false">Enseñar</button>
+      </div>
+
+      <section id="readPanel">
+        <p class="muted" id="readHint">Mantén la letra quieta hasta que el círculo se llene. Para repetir la misma letra, baja la mano o cambia de forma.</p>
+        <div class="row" style="margin-top:10px">
+          <button id="spaceBtn">Espacio</button>
+          <button id="backBtn">⌫ Borrar</button>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <button id="clearBtn">Limpiar</button>
+          <button id="speakBtn">🔊 Hablar</button>
+        </div>
+      </section>
+
+      <section id="teachPanel" hidden>
+        <div class="current"><b id="curLetter">A</b><p id="curInfo">Haz la letra y toca Escanear. Mientras escanea, gira un poco la mano.</p></div>
+        <button class="primary" id="scanBtn">Escanear (4 s)</button>
+        <div class="letters" id="letters"></div>
+        <div class="row">
+          <button id="prevBtn">← Anterior</button>
+          <button id="nextBtn">Siguiente →</button>
+        </div>
+        <div class="row" style="margin-top:8px"><button class="danger" id="delLetterBtn">Borrar esta letra</button></div>
+      </section>
+
+      <details>
+        <summary>⚙️ Ajustes y respaldo</summary>
+        <label for="tol">Tolerancia: <b id="tolVal"></b> <span class="muted">(más alto = reconoce más, pero se equivoca más)</span></label>
+        <input type="range" id="tol" min="0.6" max="1.8" step="0.05">
+        <label for="hold">Tiempo para escribir: <b id="holdVal"></b></label>
+        <input type="range" id="hold" min="400" max="1600" step="100">
+        <div class="row" style="margin-top:10px">
+          <button id="exportBtn">Descargar respaldo</button>
+          <button id="importBtn">Cargar respaldo</button>
+        </div>
+        <input type="file" id="importFile" accept="application/json,.json" hidden>
+      </details>
+      <div class="status" id="status" role="status"></div>
+    </div>
+  </div>
+</div>
+<script type="module" src="deletreo.js"></script>
+</body>
+</html>
