@@ -14,10 +14,17 @@ import {HandIdentityTracker} from './hand-tracker.js';
 import {multimodalFrame,recordedMultimodalSample,trainingDataset,sequenceQuality} from './multimodal-frame.js';
 import {matchPersonalWindow} from './temporal-multimodal.js';
 import {collectCapture,checkCapture} from './capture-session.js';
+import {HandRecovery} from './hand-recovery.js';
+import {CameraCoach} from './camera-coach.js';
+import {describeSequence,describeTemplate,compareDescriptors,matchSign} from './sign-matcher.js';
+import {testMySigns,adviceFor} from './self-test.js';
 const $=s=>document.querySelector(s), camera=$("#camera"), resultEl=$("#signResult"), confEl=$("#confidence"), status=$("#modelStatus");
 let stream=null,facing="user",videoHands=null,templates=[],recognizing=false,liveBuffer=[],liveLandmarksBuffer=[],lastVideoTime=-1;
 function hasSignTemplates(){return templates.some(t=>t.metadata?.captureMode!=='background')}
 const motionEvent=new MotionEventSegmenter();
+// Mantiene la mano si el detector la pierde un instante (borrosa) y suaviza el temblor.
+const handRecovery=new HandRecovery({maxGapMs:300});
+const coach=new CameraCoach();
 const handTracker=new HandIdentityTracker();
 let liveObservations=[];
 let signVoiceEnabled=true;
@@ -46,21 +53,23 @@ function updateHands(result){
  const channels=observation({...result,landmarks:valid},performance.now());
  Object.assign(channels,visualTracking.snapshot(performance.now()));
  $('.videoWrap').classList.toggle('hands-on',valid.length>0);
- $('#handsStatus').textContent=valid.length?`🟢 Manos detectadas · ${valid.length}`:'⚫ No se detectan manos';
+ $('#handsStatus').textContent=valid.length?(result.recovered?'🟡 Siguiendo la mano…':`🟢 Manos detectadas · ${valid.length}`):'⚫ No se detectan manos';
+ const advice=stream?coach.advice(camera,valid,performance.now()):null,coachEl=$('#cameraCoach');
+ if(coachEl){coachEl.hidden=!advice;if(advice){coachEl.textContent=advice.text;coachEl.dataset.kind=advice.kind}}
  drawHands($('#handCanvas'),camera,channels,overlayEnabled);
  if(overlayEnabled)drawVisualTracking($('#handCanvas'),channels);
  $('#visualStatus').textContent=visualTracking.status;
 }
 $('#toggleOverlay').onclick=()=>{overlayEnabled=!overlayEnabled;$('#toggleOverlay').setAttribute('aria-checked',String(overlayEnabled));$('#toggleOverlay').textContent=overlayEnabled?'ON':'OFF';updateHands(latestDetection?.result||{landmarks:[]})};
 function stopCamera(){
- cameraRequest++;visualTracking.clear();cancelCapture();visualTracking.clear();pauseRecognition();loopId++;if(rafId!==null)cancelAnimationFrame(rafId);rafId=null;latestDetection=null;lastVideoTime=-1;lastSampleAt=0;lastCompletedAt=0;bufferTimes=[];liveLandmarksBuffer=[];liveObservations=[];observationClock.reset();handTracker.reset();
+ cameraRequest++;visualTracking.clear();cancelCapture();visualTracking.clear();pauseRecognition();loopId++;if(rafId!==null)cancelAnimationFrame(rafId);rafId=null;latestDetection=null;lastVideoTime=-1;lastSampleAt=0;lastCompletedAt=0;bufferTimes=[];liveLandmarksBuffer=[];liveObservations=[];observationClock.reset();handTracker.reset();handRecovery.reset();coach.reset();
  if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}camera.srcObject=null;
  cameraBtn.textContent='📷 Cámara ON';cameraStatus.textContent='⚫ Cámara desactivada';flipBtn.disabled=true;$('#cameraEmpty').hidden=false;$('.videoWrap').classList.add('idle');updateHands({landmarks:[]});
 }
 async function startCamera(){
  if(cameraBusy)return false;cameraBusy=true;cameraBtn.disabled=true;const request=++cameraRequest;let opened=null;
  try{
- pauseRecognition();loopId++;if(rafId!==null)cancelAnimationFrame(rafId);latestDetection=null;lastVideoTime=-1;lastSampleAt=0;lastCompletedAt=0;bufferTimes=[];liveLandmarksBuffer=[];liveObservations=[];observationClock.reset();handTracker.reset();
+ pauseRecognition();loopId++;if(rafId!==null)cancelAnimationFrame(rafId);latestDetection=null;lastVideoTime=-1;lastSampleAt=0;lastCompletedAt=0;bufferTimes=[];liveLandmarksBuffer=[];liveObservations=[];observationClock.reset();handTracker.reset();handRecovery.reset();coach.reset();
  if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;
  opened=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing,width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30,max:30}},audio:false});
  if(request!==cameraRequest){opened.getTracks().forEach(t=>t.stop());return false}
@@ -74,7 +83,7 @@ async function startCamera(){
 cameraBtn.onclick=()=>stream?stopCamera():startCamera();
 flipBtn.onclick=async()=>{if(!stream||cameraBusy)return;cancelCapture();facing=facing==='user'?'environment':'user';await startCamera()};
 let previousVideoAspect=null;
-function fitCamera(){if(camera.videoWidth&&camera.videoHeight){const aspect=camera.videoWidth/camera.videoHeight;if(previousVideoAspect&&Math.abs(aspect-previousVideoAspect)>.001){visualTracking.clear();handTracker.reset();liveBuffer=[];bufferTimes=[];liveLandmarksBuffer=[];liveObservations=[];signGate.interrupt();cancelCapture()}previousVideoAspect=aspect;$('.videoWrap').style.aspectRatio=camera.videoWidth+'/'+camera.videoHeight}}
+function fitCamera(){if(camera.videoWidth&&camera.videoHeight){const aspect=camera.videoWidth/camera.videoHeight;if(previousVideoAspect&&Math.abs(aspect-previousVideoAspect)>.001){visualTracking.clear();handTracker.reset();handRecovery.reset();coach.reset();liveBuffer=[];bufferTimes=[];liveLandmarksBuffer=[];liveObservations=[];signGate.interrupt();cancelCapture()}previousVideoAspect=aspect;$('.videoWrap').style.aspectRatio=camera.videoWidth+'/'+camera.videoHeight}}
 camera.addEventListener('resize',fitCamera);
 function renderSignTranscript(){
  if(!signTranscript.length){resultEl.textContent='Esperando seña…';return}
@@ -98,7 +107,7 @@ function showRecognition(out,match={},hands=null){
 }
 function renderDiagnostic(){
  if(!diagnosticEnabled)return;const x=lastDiagnostic,m=x.match||{};
- const rows=[['Candidato',m.best?.label||'—'],['Distancia total',Number.isFinite(m.best?.d)?m.best.d.toFixed(4):'—'],['Forma',Number.isFinite(m.best?.shapeD)?m.best.shapeD.toFixed(4):'—'],['Movimiento',Number.isFinite(m.best?.motionD)?m.best.motionD.toFixed(4):'—'],['Trayectoria',Number.isFinite(m.best?.pathD)?m.best.pathD.toFixed(4):'—'],['Cinemática mano',Number.isFinite(m.best?.kineticD)?m.best.kineticD.toFixed(4):'—'],['Límite personal trayectoria',Number.isFinite(m.best?.envelope?.path)?m.best.envelope.path.toFixed(4):'—'],['Recorrido en vivo',Number.isFinite(m.best?.liveMotion)?m.best.liveMotion.toFixed(3):'—'],['Recorrido mínimo',Number.isFinite(m.best?.requiredMotion)?m.best.requiredMotion.toFixed(3):'—'],['Segundo',m.second?m.second.label+' · '+m.second.d.toFixed(4):'—'],['Diferencia',Number.isFinite(m.margin)?m.margin.toFixed(4):m.best?'Solo una seña comparable':'—'],['Resultado experimental',x.kind==='confirmed'?'secuencia aceptada':m.kind==='candidate'?'coincidencia pendiente de estabilidad':'insuficiente'],['Frames válidos',String(liveBuffer.length)+' / mínimo 8'],['Manos detectadas',String(latestDetection?.result.landmarks?.length||0)],['Duración de secuencia',bufferTimes.length>1?((bufferTimes.at(-1)-bufferTimes[0])/1000).toFixed(2)+' s':'0 s'],['Estado',x.reason||'Reconocimiento detenido'],['Movimiento en vivo',motionEvent.state+' · actividad '+motionEvent.lastActivity.toFixed(3)],['Estabilidad',signGate.count+' / '+LIMITS.stableFrames+' observaciones; mínimo '+LIMITS.stableMs+' ms activos'],['Inferencia manos',x.inferenceMs?x.inferenceMs.toFixed(0)+' ms':'—'],['Video',camera.videoWidth?camera.videoWidth+' × '+camera.videoHeight:'—'],['Muestras',personalSamples.length+' personales · '+templates.length+' activas'],['Formato',templates.filter(t=>t.aspectRatio).length+' muestras con proporción conocida; las anteriores usan modo compatible'],['Origen','Solo Mis señas'],['Canales de reconocimiento','Muestras nuevas: identidad de manos, movimiento de articulaciones, posición relativa a rostro/cuerpo y expresiones disponibles']];
+ const rows=[['Candidato',m.best?.label||'—'],['Distancia total',Number.isFinite(m.best?.d)?m.best.d.toFixed(4):'—'],['Forma',Number.isFinite(m.best?.shapeD)?m.best.shapeD.toFixed(4):'—'],['Posición',Number.isFinite(m.best?.posD)?m.best.posD.toFixed(4):'—'],['Movimiento',Number.isFinite(m.best?.motionD)?m.best.motionD.toFixed(4):'—'],['Trayectoria',Number.isFinite(m.best?.pathD)?m.best.pathD.toFixed(4):'—'],['Cinemática mano',Number.isFinite(m.best?.kineticD)?m.best.kineticD.toFixed(4):'—'],['Límite personal trayectoria',Number.isFinite(m.best?.envelope?.path)?m.best.envelope.path.toFixed(4):'—'],['Recorrido en vivo',Number.isFinite(m.best?.liveMotion)?m.best.liveMotion.toFixed(3):'—'],['Recorrido mínimo',Number.isFinite(m.best?.requiredMotion)?m.best.requiredMotion.toFixed(3):'—'],['Segundo',m.second?m.second.label+' · '+m.second.d.toFixed(4):'—'],['Diferencia',Number.isFinite(m.margin)?m.margin.toFixed(4):m.best?'Solo una seña comparable':'—'],['Resultado experimental',x.kind==='confirmed'?'secuencia aceptada':m.kind==='candidate'?'coincidencia pendiente de estabilidad':'insuficiente'],['Frames válidos',String(liveBuffer.length)+' / mínimo 8'],['Manos detectadas',String(latestDetection?.result.landmarks?.length||0)],['Duración de secuencia',bufferTimes.length>1?((bufferTimes.at(-1)-bufferTimes[0])/1000).toFixed(2)+' s':'0 s'],['Estado',x.reason||'Reconocimiento detenido'],['Movimiento en vivo',motionEvent.state+' · actividad '+motionEvent.lastActivity.toFixed(3)],['Estabilidad',signGate.count+' / '+LIMITS.stableFrames+' observaciones; mínimo '+LIMITS.stableMs+' ms activos'],['Inferencia manos',x.inferenceMs?x.inferenceMs.toFixed(0)+' ms':'—'],['Video',camera.videoWidth?camera.videoWidth+' × '+camera.videoHeight:'—'],['Muestras',personalSamples.length+' personales · '+templates.length+' activas'],['Formato',templates.filter(t=>t.aspectRatio).length+' muestras con proporción conocida; las anteriores usan modo compatible'],['Origen','Solo Mis señas'],['Canales de reconocimiento','Muestras nuevas: identidad de manos, movimiento de articulaciones, posición relativa a rostro/cuerpo y expresiones disponibles']];
  const list=$('#diagnosticValues');list.replaceChildren();for(const [key,value] of rows){const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=key;dd.textContent=value;list.append(dt,dd)}
 }
 $('#toggleDiagnostics').onclick=()=>{diagnosticEnabled=!diagnosticEnabled;$('#toggleDiagnostics').setAttribute('aria-checked',String(diagnosticEnabled));$('#toggleDiagnostics').textContent=diagnosticEnabled?'ON':'OFF';$('#diagnosticValues').hidden=!diagnosticEnabled;renderDiagnostic()};
@@ -114,15 +123,16 @@ function loop(id){
  if(!stream||id!==loopId)return;
  try{
  const now=performance.now();
- if(lastCompletedAt&&now-lastCompletedAt>LIMITS.maxGapMs){visualTracking.clear();handTracker.reset();liveBuffer=[];bufferTimes=[];liveLandmarksBuffer=[];liveObservations=[];motionEvent.reset();latestDetection=null;signGate.interrupt();updateHands({landmarks:[]});lastDiagnostic={reason:'Interrupción de fotogramas; esperando una secuencia nueva'};renderDiagnostic();if(recognizing)showRecognition({kind:'waiting'})}
+ if(lastCompletedAt&&now-lastCompletedAt>LIMITS.maxGapMs){visualTracking.clear();handTracker.reset();handRecovery.reset();coach.reset();liveBuffer=[];bufferTimes=[];liveLandmarksBuffer=[];liveObservations=[];motionEvent.reset();latestDetection=null;signGate.interrupt();updateHands({landmarks:[]});lastDiagnostic={reason:'Interrupción de fotogramas; esperando una secuencia nueva'};renderDiagnostic();if(recognizing)showRecognition({kind:'waiting'})}
  if(now-lastSampleAt>=50&&camera.readyState>=2&&camera.currentTime!==lastVideoTime){
  lastSampleAt=now;lastVideoTime=camera.currentTime;
- const result=videoHands.detectForVideo(camera,now),completed=performance.now();
+ const result=handRecovery.process(videoHands.detectForVideo(camera,now),now),completed=performance.now();
  const clock=observationClock.observe(now,completed);lastCompletedAt=completed;
  if(clock.interrupted){liveBuffer=[];bufferTimes=[];liveLandmarksBuffer=[];liveObservations=[];signGate.interrupt()}
  visualTracking.process(camera,now,{enabled:visualTracking.enabled&&(overlayEnabled||recognizing||capturing),handMs:completed-now});
  const tracked=handTracker.update(result,now),snapshot=visualTracking.snapshot(now);
  const observed=multimodalFrame(tracked,snapshot,now,camera.videoWidth/camera.videoHeight),currentFeature=feature(result);
+ if(result.recovered)observed.recovered=true;
  latestDetection={result,time:now,multimodal:observed,feature:currentFeature};updateHands(result);
  if(recognizing){const f=currentFeature;let match={kind:'waiting',reason:'Esperando el inicio de una seña'};
  const aspect=camera.videoWidth/camera.videoHeight;
@@ -213,7 +223,8 @@ function cancelCapture(){
  $('#startRecognition').disabled=!hasSignTemplates();
  trainingStatus.textContent='Grabación cancelada. No se guardó el ejemplo.';
 }
-let pendingSample=null;
+let pendingSample=null,pendingSamples=[];
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
 async function prepareTrainingCamera(){
  if(!stream&&!await startCamera())return false;
  const preview=$('#trainingCamera');preview.srcObject=stream;try{await preview.play()}catch{}
@@ -242,7 +253,8 @@ async function capturePersonalExample(label){
  if(!await prepareTrainingCamera())return;
  const metadata={extractorVersion:'mediapipe-0.10.22-rc.20250304/separate-v2',captureMode:$('#captureMode').value,signerId:$('#signerId').value.trim(),sessionId:$('#sessionId').value.trim(),variant:$('#signVariant').value.trim()||'principal',requiredChannels:[$('#requireFace').checked?'face':null,$('#requirePose').checked?'pose':null].filter(Boolean)};
  if(!metadata.signerId||!metadata.sessionId){trainingStatus.textContent='Completa el código de persona y sesión para guardar ejemplos.';return}
- pauseRecognition();$('#startRecognition').disabled=true;capturing=true;recordBtn.disabled=true;$('#captureReview').hidden=true;pendingSample=null;const id=++captureId;
+ const wanted=metadata.captureMode==='dynamic'?Math.max(1,Math.min(10,Number($('#captureCount').value)||1)):1;
+ pauseRecognition();$('#startRecognition').disabled=true;capturing=true;recordBtn.disabled=true;$('#captureReview').hidden=true;pendingSample=null;pendingSamples=[];const id=++captureId;
  try{
   if(!videoHands)await vision();
   if(!visualTracking.enabled)await visualTracking.enable();syncVisualButton();
@@ -251,6 +263,7 @@ async function capturePersonalExample(label){
   if(id!==captureId)return;
   setCaptureStage(metadata.captureMode==='static'?'MANTÉN LA POSTURA':metadata.captureMode==='background'?'MOVIMIENTO SIN SEÑA':'HAZ LA SEÑA COMPLETA','recording');
   const aspectRatio=camera.videoWidth/camera.videoHeight;
+  if(wanted>1){await captureSeries(label,metadata,wanted,id,aspectRatio);return}
   const frames=await collectCapture({mode:metadata.captureMode,getObservation:()=>latestDetection,isCancelled:()=>id!==captureId||!stream,
    onFrame:({latest,frames,activity,state,progress})=>{
     drawTrainingOverlay(latest.result);$('#captureProgress').style.width=progress+'%';
@@ -262,11 +275,62 @@ async function capturePersonalExample(label){
   const quality=checkCapture(frames,metadata.captureMode,metadata.requiredChannels);
   pendingSample=recordedMultimodalSample(label,frames,aspectRatio,metadata);
   setCaptureStage('✓ LISTA PARA REVISAR','done');
-  trainingStatus.textContent=`Captura de ${label}: ${frames.length} fotogramas. Guarda al menos dos ejemplos de cada variante y mano.`;
+  trainingStatus.textContent=`Captura de ${label}: ${frames.length} fotogramas. Guarda al menos 2 ejemplos de cada seña (mejor 10).`;
   trainingMonitor({hands:frames.at(-1).hands.length,frames:frames.length,face:quality.faceCoverage>=.8,pose:quality.poseCoverage>=.8,continuity:quality.handCoverage,state:'COMPLETE',quality:'La captura pasó el control de seguimiento. Aún no mide precisión de reconocimiento.'});
   $('#monitorScore').textContent='Identidad manos: '+Math.round(quality.identityCoverage*100)+'%';$('#captureReview').hidden=false;
  }catch(e){if(id===captureId){setCaptureStage('Repite la captura','error');$('#captureStage').dataset.reason=String(e.message||'').replace(/\s*Repite la captura\.?$/,'');trainingStatus.textContent=`No se guardó: ${e.message}`;trainingMonitor({quality:e.message})}}
  finally{if(id===captureId){capturing=false;recordBtn.disabled=false;$('#startRecognition').disabled=!hasSignTemplates()}}
+}
+// v2.0: grabar varias repeticiones seguidas. Cada repetición válida queda lista para guardar.
+// Los movimientos de descanso (subir o bajar las manos) que no se parecen a la seña se ignoran.
+function resemblesSign(sample,refs){
+ if(!refs.length)return true;
+ const q=describeSequence(sample.observations);
+ return refs.some(r=>compareDescriptors(q,describeTemplate(r)).d<=.5);
+}
+async function captureSeries(label,metadata,wanted,id,aspectRatio){
+ const refs=personalSamples.filter(t=>t.label===label&&t.sampleVersion===4&&t.metadata?.captureMode==='dynamic');
+ let misses=0,lastError='';
+ while(pendingSamples.length<wanted&&id===captureId&&stream){
+  setCaptureStage(`HAZ LA SEÑA · ${pendingSamples.length+1} de ${wanted}`,'recording');
+  let frames=null,problem='';
+  try{
+   frames=await collectCapture({mode:'dynamic',getObservation:()=>latestDetection,isCancelled:()=>id!==captureId||!stream,
+    onFrame:({latest,frames,activity,state,progress})=>{
+     drawTrainingOverlay(latest.result);$('#captureProgress').style.width=Math.round((pendingSamples.length+progress/100)/wanted*100)+'%';
+     const q=sequenceQuality(frames.map(f=>f.multimodal));
+     trainingMonitor({hands:latest.result.landmarks.length,activity,face:!!latest.multimodal.face,pose:!!latest.multimodal.pose,frames:frames.length,continuity:q.handCoverage,state,quality:`Repetición ${pendingSamples.length+1} de ${wanted}: haz la seña y deja las manos quietas un momento.`});
+    }});
+   if(id!==captureId||!frames)return;
+   checkCapture(frames,'dynamic',metadata.requiredChannels);
+  }catch(e){
+   if(/No detecté inicio y final/.test(e.message)){if(pendingSamples.length)break;throw e}
+   problem=String(e.message||'').replace(/\s*Repite la captura\.?$/,'');
+  }
+  if(id!==captureId)return;
+  let sample=null;
+  if(!problem){sample=recordedMultimodalSample(label,frames,aspectRatio,metadata);if(!resemblesSign(sample,[...refs,...pendingSamples]))problem=`Movimiento ignorado: no se parece a tus otras repeticiones de ${label}.`}
+  if(problem){
+   misses++;lastError=problem;setCaptureStage('Repite','error');$('#captureStage').dataset.reason=problem;trainingStatus.textContent=problem;
+   if(misses>=6)break;await wait(1100);continue;
+  }
+  pendingSamples.push(sample);misses=0;setCaptureStage(`✓ ${pendingSamples.length} de ${wanted}`,'done');await wait(650);
+ }
+ if(id!==captureId)return;
+ $('#captureProgress').style.width='100%';
+ if(!pendingSamples.length){setCaptureStage('Repite la captura','error');$('#captureStage').dataset.reason=lastError||'No se grabó ninguna repetición.';trainingStatus.textContent=`No se guardó: ${lastError||'no se grabó ninguna repetición.'}`;return}
+ const n=pendingSamples.length;
+ // Prueba rápida: ¿cada repetición se reconoce como esta seña usando las demás?
+ let check='';
+ const others=personalSamples.filter(t=>t.sampleVersion===4);
+ if(refs.length+n>=3){
+  let ok=0;for(const s of pendingSamples){const r=matchSign(s.observations,[...others,...pendingSamples.filter(x=>x!==s)],{eventComplete:true});if(r.kind==='candidate'&&r.label===label)ok++}
+  check=` Prueba rápida: ${ok} de ${n} se reconocen como ${label}.`;
+ }
+ setCaptureStage(`✓ ${n} LISTAS PARA REVISAR`,'done');
+ trainingStatus.textContent=`Grabaste ${n} repeticiones de ${label}.${check}`;
+ trainingMonitor({frames:pendingSamples.at(-1).observations.length,state:'COMPLETE',quality:'Revisa y guarda. Si alguna repetición salió mal, toca Repetir.'});
+ $('#saveCapture').textContent=`✓ Guardar ${n} ejemplos`;$('#captureReview').hidden=false;
 }
 recordBtn.onclick=async()=>{
  if(capturing||savingSamples||startingRecognition||cameraBusy||!trainingReady)return;
@@ -274,8 +338,9 @@ recordBtn.onclick=async()=>{
  if(!label||label.length>60){trainingStatus.textContent='Escribe un nombre de hasta 60 caracteres.';return}
  await capturePersonalExample(label);
 };
-$('#saveCapture').onclick=async()=>{if(!pendingSample||savingSamples)return;try{const label=pendingSample.label;const stored=await savePersonal([...personalSamples,pendingSample]);pendingSample=null;$('#captureReview').hidden=true;navigator.storage?.persist?.().catch(()=>{});trainingStatus.textContent=`Ejemplo de ${label} guardado. ${stored.warning} Agrega otro ejemplo natural para mejorar el reconocimiento.`;setCaptureStage('✓ GUARDADO','done')}catch(e){trainingStatus.textContent=`No se guardó: ${e.message}`}};
-$('#repeatCapture').onclick=async()=>{if(!pendingSample||capturing)return;const label=pendingSample.label;pendingSample=null;$('#captureReview').hidden=true;await capturePersonalExample(label)};
+$('#saveCapture').onclick=async()=>{if(pendingSamples.length&&!savingSamples){try{const label=pendingSamples[0].label,n=pendingSamples.length;const stored=await savePersonal([...personalSamples,...pendingSamples]);pendingSamples=[];$('#captureReview').hidden=true;$('#saveCapture').textContent='✓ Guardar ejemplo';navigator.storage?.persist?.().catch(()=>{});trainingStatus.textContent=`${n} ejemplos de ${label} guardados. ${stored.warning}`;setCaptureStage('✓ GUARDADOS','done')}catch(e){trainingStatus.textContent=`No se guardaron: ${e.message}`}return}
+ if(!pendingSample||savingSamples)return;try{const label=pendingSample.label;const stored=await savePersonal([...personalSamples,pendingSample]);pendingSample=null;$('#captureReview').hidden=true;navigator.storage?.persist?.().catch(()=>{});trainingStatus.textContent=`Ejemplo de ${label} guardado. ${stored.warning} Agrega otro ejemplo natural para mejorar el reconocimiento.`;setCaptureStage('✓ GUARDADO','done')}catch(e){trainingStatus.textContent=`No se guardó: ${e.message}`}};
+$('#repeatCapture').onclick=async()=>{if((!pendingSample&&!pendingSamples.length)||capturing)return;const label=(pendingSample||pendingSamples[0]).label;pendingSample=null;pendingSamples=[];$('#captureReview').hidden=true;$('#saveCapture').textContent='✓ Guardar ejemplo';await capturePersonalExample(label)};
 $('#exportSamples').onclick=()=>{if(!trainingReady){trainingStatus.textContent='Espera a que se carguen tus ejemplos antes de descargar el respaldo.';return}downloadJson({format:'conectalsch-personal',version:3,schemaVersion:3,samples:personalSamples,settings:signSettings},'ConectaLSCh-mis-senas.json')};
 $('#exportDataset').onclick=()=>{if(!trainingReady)return;const data=trainingDataset(personalSamples);if(!data.samples.length){trainingStatus.textContent='Graba ejemplos nuevos para exportar los datos multimodales.';return}downloadJson(data,'ConectaLSCh-dataset-v1.json');trainingStatus.textContent=`Datos exportados: ${data.samples.length} capturas nuevas; ${data.excludedLegacy} antiguas quedan en el respaldo compatible.`};
 $('#importSamples').onclick=()=>{if(capturing||savingSamples||!trainingReady){trainingStatus.textContent='Espera a que termine la preparación o grabación.';return}$('#samplesFile').click()};
@@ -294,6 +359,28 @@ $('#samplesFile').onchange=async e=>{
  }catch(e){trainingStatus.textContent=`No se importó: ${e.message}`}finally{e.target.value=''}
 };
 
+
+// Las repeticiones seguidas solo aplican a señas con movimiento.
+function syncCaptureCount(){const dyn=$('#captureMode').value==='dynamic';for(const id of ['#captureCount','#captureCountLabel','#captureCountHint'])$(id).hidden=!dyn}
+$('#captureMode').onchange=syncCaptureCount;syncCaptureCount();
+// v2.0: probar mis señas.
+let selfTestRun=0;
+$('#testSigns').onclick=async()=>{
+ if(!trainingReady)return;
+ const run=++selfTestRun,button=$('#testSigns'),statusEl=$('#testStatus'),list=$('#testResults');
+ button.disabled=true;list.replaceChildren();statusEl.textContent='Probando… 0 %';
+ try{
+  const result=await testMySigns(templates,{onProgress:p=>{statusEl.textContent=`Probando… ${Math.round(p*100)} %`},isCancelled:()=>run!==selfTestRun});
+  if(!result)return;
+  if(!result.rows.length){statusEl.textContent='Aún no tienes señas para probar. Graba al menos 3 ejemplos de una seña.';return}
+  for(const row of result.rows){
+   const li=document.createElement('li'),name=document.createElement('strong'),text=document.createElement('span'),a=adviceFor(row);
+   li.dataset.kind=a.kind;name.textContent=row.label;text.textContent=a.text;li.append(name,text);list.append(li);
+  }
+  statusEl.textContent=result.total?`Resultado: ${result.ok} de ${result.total} ejemplos reconocidos${result.confusions?` · ${result.confusions} confundidos`:''}. En vivo puede ser menor: graba en días y lugares distintos.`:'Graba al menos 3 ejemplos de una seña para poder probarla.';
+ }catch(e){statusEl.textContent='No se pudo probar: '+e.message}
+ finally{if(run===selfTestRun)button.disabled=false}
+};
 
 // Personal data is the only recognition source. Never read the retired original caches.
 Promise.allSettled([initTraining(),loadSignSettings()]).then(()=>{refreshDictionary()});

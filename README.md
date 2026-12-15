@@ -3,6 +3,20 @@
 Prototipo web (PWA) para comunicación con lengua de señas chilena: **señas → texto y voz**, **voz → subtítulos**, y **deletreo con el alfabeto manual**.
 Estado: alfa. El reconocimiento aprende de los ejemplos que grabas tú; aún no hay un modelo LSCh entrenado.
 
+## Reconocimiento v2.0.0
+
+Comparador nuevo en `sign-matcher.js` (detalle y mediciones en `docs/REVISION-v2.0.0.md`):
+
+- **Espejo**: una seña con la mano izquierda se compara como si fuera con la derecha. Los ejemplos de ambas manos se suman.
+- **Forma + posición respecto a los hombros + dirección del movimiento**, en una sola alineación temporal (DTW).
+- **Inicio y final flexibles**: tolera un poco de movimiento extra antes o después de la seña.
+- **Decisión**: promedio de los 2 ejemplos más parecidos de cada seña; ventaja mínima de 20 % sobre la segunda seña; el ejemplo más parecido de todos debe ser de la seña elegida; los ejemplos «no es seña» bloquean.
+- **Final natural**: la seña también termina al bajar las manos fuera de la cámara (`motion-event.js`).
+- **Manos borrosas**: `hand-recovery.js` mantiene la mano hasta 300 ms y suaviza el temblor. `camera-coach.js` avisa poca luz o manos fuera del cuadro.
+- **Mis señas**: «Probar mis señas» (`self-test.js`) y grabar 3 o 5 repeticiones seguidas.
+
+Con las 18 grabaciones reales de `audit/` (una sola sesión): 18 de 18 reconocidas sin confusiones (antes 5 de 18). No es una medida general de precisión.
+
 ## Deletreo (v1.7.0)
 
 `deletreo.html`: enseñas cada letra escaneando 4 segundos mientras giras un poco la mano (unos 120 cuadros por escaneo). Después, al mantener una letra quieta, el círculo se llena y la letra se escribe. Funciona con letras de forma fija; las letras con movimiento conviene enseñarlas con la forma final.
@@ -10,7 +24,7 @@ Estado: alfa. El reconocimiento aprende de los ejemplos que grabas tú; aún no 
 ## Estructura
 
 - Raíz: archivos de la app. GitHub Pages los sirve desde aquí.
-- `tests/`: pruebas automáticas (`npm test`).
+- `tests/`: pruebas automáticas (`node --test tests/*.test.mjs` y `node --experimental-vm-modules tests/app-integration.mjs`).
 - `training/`: entrenamiento Python (PyTorch → ONNX).
 - `adapters/`: adaptador ONNX (aún no conectado a la app).
 - `audit/`: datos y reportes de revisión.

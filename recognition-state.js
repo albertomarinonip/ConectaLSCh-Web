@@ -62,6 +62,13 @@ export class SignGate{
  if(this.lastAt!==null&&now-this.lastAt>LIMITS.maxGapMs){this.clearCandidate();this.absentSince=null;this.changedSince=null}
  this.lastAt=now;
  if(now<this.cooldownUntil){this.clearCandidate();return {kind:'waiting'}}
+ // v2.0: una seña con movimiento puede terminar al bajar las manos fuera de la cámara.
+ // Si su evento completo es nuevo, se confirma aunque en ese instante ya no haya manos.
+ if(!hands&&match.kind==='candidate'&&match.dynamic&&match.eventComplete&&match.eventId&&match.eventId!==this.lastEventId){
+   this.lastEventId=match.eventId;this.latched=match.label;this.pose=null;this.cooldownUntil=now+350;this.clearCandidate();
+   this.absentSince=now;this.changedSince=null;
+   return {kind:'confirmed',label:match.label,speak:true};
+ }
  if(!hands){
  this.clearCandidate();this.changedSince=null;this.absentSince??=now;
  if(now-this.absentSince>=LIMITS.releaseMs){this.latched='';this.pose=null}

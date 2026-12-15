@@ -264,3 +264,21 @@ button:disabled{opacity:1;background:#dfe5ec;border-color:#dfe5ec;color:#6a7a90}
 .mode-full .videoWrap::after{inset:calc(74px + env(safe-area-inset-top)) 14px 250px}
 .face-bar{justify-content:space-between}
 @media(max-width:600px){.face-bar span{display:none}}
+
+/* ===== v2.0.0 — avisos de cámara ===== */
+.camera-coach{position:absolute;z-index:4;left:20px;right:20px;top:72px;margin:0;padding:8px 12px;border-radius:12px;background:var(--amber-soft);border:2px solid var(--amber);color:#5a3600;font-size:15px;font-weight:700;line-height:1.35}
+.camera-coach[data-kind=edge],.camera-coach[data-kind=close]{background:var(--cobalt-soft);border-color:var(--cobalt);color:var(--ink)}
+.mode-full .camera-coach{top:calc(128px + env(safe-area-inset-top))}
+.videoWrap.idle .camera-coach{display:none}
+/* ===== v2.0.0 — probar mis señas ===== */
+.test-results{list-style:none;margin:12px 0 0;padding:0;display:grid;gap:8px}
+.test-results li{display:grid;gap:2px;padding:12px 14px;border-radius:12px;border:2px solid var(--line);background:var(--card)}
+.test-results strong{font-family:var(--display);font-size:19px}
+.test-results span{font-size:15px;color:var(--muted)}
+.test-results li[data-kind=good]{border-color:var(--ok);background:var(--ok-soft)}
+.test-results li[data-kind=good] span{color:var(--ok);font-weight:700}
+.test-results li[data-kind=bad]{border-color:var(--red);background:var(--red-soft)}
+.test-results li[data-kind=bad] span{color:var(--red);font-weight:700}
+.test-results li[data-kind=warn]{border-color:var(--amber);background:var(--amber-soft)}
+.test-results li[data-kind=warn] span{color:#5a3600}
+#captureCount[hidden],#captureCountLabel[hidden],#captureCountHint[hidden]{display:none}

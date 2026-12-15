@@ -1,5 +1,6 @@
 import {anchors,relative,handShape,handScale,resampleTimed,sequenceQuality,movementExtent} from './multimodal-frame.js';
 import {matchWindow} from './temporal-sequence.js';
+import {matchSign} from './sign-matcher.js';
 
 const rms=(a,b)=>Math.sqrt(a.reduce((s,x,i)=>s+(x-b[i])**2,0)/a.length);
 const mean=a=>a.length?a.reduce((s,x)=>s+x,0)/a.length:null;
@@ -104,7 +105,8 @@ export function matchMultimodal(observations,templates,{eventComplete=false,diag
 export function matchPersonalWindow(frames,times,templates,aspect,landmarks,options={}){
   const modern=templates.filter(t=>t.sampleVersion===4),modernLabels=new Set(modern.map(t=>t.label));
   const legacy=templates.filter(t=>t.sampleVersion!==4&&!modernLabels.has(t.label));
-  const a=modern.length?matchMultimodal(options.observations||[],modern,options):null;
+  // v2.0: comparador nuevo (sign-matcher.js). matchMultimodal se conserva para comparar en pruebas.
+  const a=modern.length?matchSign(options.observations||[],modern,options):null;
   const b=legacy.length?matchWindow(frames,times,legacy,aspect,landmarks,options):null;
   if(a?.kind==='candidate'&&b?.kind==='candidate'&&a.label!==b.label)return {kind:'uncertain',reason:'Conflicto entre ejemplos nuevos y antiguos'};
   return a?.kind==='candidate'?a:b?.kind==='candidate'?b:a||b||{kind:'waiting',reason:'Sin ejemplos comparables'};

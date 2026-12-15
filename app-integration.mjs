@@ -110,3 +110,19 @@ const before=spoken.length;control.mode='unknown';control.motionAt=now+250;for(l
 control.mode='none';for(let i=0;i<20;i++)await tick();assert.match(elements.get('#signResult').textContent,/HOLA/);
 elements.get('#tab-listen').click();elements.get('#toggleListening').click();const phrase=[{transcript:'Prueba de voz.'}];phrase.isFinal=true;c.testRec.onresult({resultIndex:0,results:[phrase]});assert.match(elements.get('#subtitleHistory').textContent,/Prueba de voz/);
 console.log('PASS main camera loop: each hand variant recognized; unknown silent; transcript retained; voice input intact');
+// v2.0: grabar 3 repeticiones seguidas y guardarlas juntas.
+elements.get('#tab-samples').click();
+{
+  const savedBefore=JSON.parse(storage.get('conectalsch-personal-v1')).length;
+  elements.get('#signName').value='CHAO';elements.get('#captureMode').value='dynamic';elements.get('#captureCount').value='3';
+  control.side='Right';control.mode='present';control.motionAt=null;control.auto=true;control.stageActive=false;
+  elements.get('#recordSample').click();
+  await until(()=>!elements.get('#captureReview').hidden||(elements.get('#captureStage').dataset.kind==='error'&&!elements.get('#recordSample').disabled),900);
+  assert.equal(elements.get('#captureStage').dataset.kind,'done',elements.get('#trainingStatus').textContent+' / '+elements.get('#captureStage').dataset.reason);
+  assert.match(elements.get('#saveCapture').textContent,/Guardar 3 ejemplos/);
+  await elements.get('#saveCapture').click();
+  const saved=JSON.parse(storage.get('conectalsch-personal-v1'));
+  assert.equal(saved.length,savedBefore+3);assert.equal(saved.filter(s=>s.label==='CHAO').length,3);
+  elements.get('#captureCount').value='';
+}
+console.log('PASS v2.0 series capture: three repetitions in one go, saved together');
