@@ -8,7 +8,7 @@
 //    (por ejemplo, subir o bajar las manos).
 // 4. Decide con los 2 ejemplos más parecidos de cada seña y exige ventaja clara sobre la segunda.
 // Medido con 18 grabaciones reales (HOLA/GRACIAS, una sesión): ver tests/real-data-v200.test.mjs.
-import {handShape,anchors,resampleTimed,sequenceQuality} from './multimodal-frame.js';
+import {handShape,handScale,anchors,resampleTimed,sequenceQuality} from './multimodal-frame.js';
 
 export const MATCH=Object.freeze({
   steps:24,            // puntos de tiempo que se comparan
@@ -17,6 +17,7 @@ export const MATCH=Object.freeze({
   speedScale:.1,       // velocidad (anchos de hombro) a partir de la cual la dirección cuenta completa
   depthWeight:.25,     // la profundidad (z) de MediaPipe es ruidosa: pesa poco
   slack:.2,            // fracción de la seña en vivo que puede sobrar al inicio y al final
+  band:.35,            // la alineación no puede desviarse más que esto del avance normal del tiempo
   missingCost:.6,      // costo cuando una mano falta en uno de los dos lados
   accept:.30,          // distancia máxima: promedio de los 2 ejemplos más cercanos
   ratio:.8,            // la mejor seña debe estar al menos 20 % más cerca que la segunda
@@ -25,7 +26,10 @@ export const MATCH=Object.freeze({
   pruneAt:.6,          // ejemplos claramente distintos se descartan sin DTW
   negativeMargin:.02,  // un ejemplo "no es seña" igual de cercano bloquea el resultado
   passiveExtent:.12,   // una mano casi quieta junto a otra que se mueve se puede ignorar
-  minIdentity:.5
+  minIdentity:.5,
+  reverseDisplacement:.15, // si ambos movimientos van en línea (no de ida y vuelta, como saludar)
+  reverseStraight:.5,      // y en direcciones opuestas (más de ~107°),
+  reverseCos:-.3           // no es la misma seña: «dar» no es «recibir»
 });
 
 const median=a=>{const s=[...a].sort((x,y)=>x-y);return s.length?s[s.length>>1]:null};
@@ -47,27 +51,57 @@ function slotExtent(os,slot){
   for(const o of seen)for(const j of [0,4,8,12,16,20]){const p=o.slots[slot][j],b=h[j];extent=Math.max(extent,Math.hypot((p.x-b.x)*a,p.y-b.y)/scale)}
   return extent;
 }
+// Trayectoria propia de cada mano (sin depender de hombros ni cara): muñeca respecto a su posición
+// típica en la seña, en unidades de ~un ancho de hombros (2,1 veces el tamaño de la mano).
+function ownFrame(os,slot){
+  const seen=os.filter(o=>o.slots[slot]);if(!seen.length)return null;
+  const xs=seen.map(o=>o.slots[slot][0].x*o.aspectRatio),ys=seen.map(o=>o.slots[slot][0].y);
+  return {x:median(xs),y:median(ys),scale:Math.max(.02,median(seen.map(o=>handScale(o.slots[slot],o.aspectRatio))))*2.1};
+}
 // Orientación canónica: [mano principal, otra mano]. mirror invierte el eje horizontal.
-function orient(rs,order,mirror,anchor){
+// p: posición respecto a los hombros (si se ven); r: trayectoria propia (siempre).
+function orient(rs,order,mirror,anchor,own){
   return rs.map(o=>order.map(slot=>{
     const h=o.slots[slot];if(!h)return null;
     const s=Float32Array.from(handShape(h,o.aspectRatio));
     for(let j=0;j<s.length;j+=3){if(mirror)s[j]=-s[j];s[j+2]*=MATCH.depthWeight}
-    let p=null;
+    let p=null,r=null;
     if(anchor){p=[(h[0].x*o.aspectRatio-anchor.x)/anchor.scale,(h[0].y-anchor.y)/anchor.scale];if(mirror)p[0]=-p[0]}
-    return {s,p,v:null};
+    const f=own[slot];if(f){r=[(h[0].x*o.aspectRatio-f.x)/f.scale,(h[0].y-f.y)/f.scale];if(mirror)r[0]=-r[0]}
+    return {s,p,r,v:null,vr:null};
   }));
 }
 // Dirección local del movimiento de cada mano (vector unitario, más corto si la mano va lenta).
+// v: medida respecto a los hombros (la normal). vr: con la trayectoria propia, por si no se ven hombros ni cara.
+function direction(a,b){
+  if(!a||!b)return [0,0];
+  const dx=b[0]-a[0],dy=b[1]-a[1],speed=Math.hypot(dx,dy),g=Math.min(1,speed/MATCH.speedScale);
+  return speed>1e-6?[dx/speed*g,dy/speed*g]:[0,0];
+}
 function addDirection(view){
   for(let t=0;t<view.length;t++)for(let k=0;k<view[t].length;k++){
-    const c=view[t][k];if(!c?.p)continue;
+    const c=view[t][k];if(!c)continue;
     const a=view[Math.max(0,t-1)][k],b=view[Math.min(view.length-1,t+1)][k];
-    if(!a?.p||!b?.p){c.v=[0,0];continue}
-    const dx=b.p[0]-a.p[0],dy=b.p[1]-a.p[1],speed=Math.hypot(dx,dy),g=Math.min(1,speed/MATCH.speedScale);
-    c.v=speed>1e-6?[dx/speed*g,dy/speed*g]:[0,0];
+    if(c.p)c.v=direction(a?.p,b?.p);
+    if(c.r)c.vr=direction(a?.r,b?.r);
   }
   return view;
+}
+const dirOf=(x,y)=>x.v&&y.v?Math.hypot(x.v[0]-y.v[0],x.v[1]-y.v[1]):x.vr&&y.vr?Math.hypot(x.vr[0]-y.vr[0],x.vr[1]-y.vr[1]):0;
+// Desplazamiento neto de la mano principal (del inicio al final), respecto al cuerpo.
+function displacement(view){
+  // Sin el 10 % del inicio y del final: ahí puede haber movimiento de entrada o salida.
+  const cut=Math.floor(view.length*.1),inner=view.slice(cut,view.length-cut);
+  let pts=inner.map(f=>f[0]?.p).filter(Boolean);if(pts.length<6)pts=inner.map(f=>f[0]?.r).filter(Boolean);if(pts.length<6)return null;
+  const mean=a=>[a.reduce((s,p)=>s+p[0],0)/a.length,a.reduce((s,p)=>s+p[1],0)/a.length];
+  const a=mean(pts.slice(0,3)),b=mean(pts.slice(-3)),d=[b[0]-a[0],b[1]-a[1]];
+  let path=0;for(let i=1;i<pts.length;i++)path+=Math.hypot(pts[i][0]-pts[i-1][0],pts[i][1]-pts[i-1][1]);
+  return {d,size:Math.hypot(...d),straight:path>1e-6?Math.hypot(...d)/path:0};
+}
+function opposite(a,b){
+  if(!a||!b||a.size<MATCH.reverseDisplacement||b.size<MATCH.reverseDisplacement)return false;
+  if(a.straight<MATCH.reverseStraight||b.straight<MATCH.reverseStraight)return false;
+  return (a.d[0]*b.d[0]+a.d[1]*b.d[1])/(a.size*b.size)<MATCH.reverseCos;
 }
 // Resumen barato (promedios) para descartar rápido ejemplos que no se parecen nada.
 function summary(view){
@@ -84,16 +118,17 @@ function summary(view){
 function describeObservations(os){
   const n=os.length||1,present=[0,1].map(i=>os.filter(o=>o.slots[i]).length/n);
   const sig=[0,1].filter(i=>present[i]>=.5);
-  const anchor=sequenceAnchor(os),rs=resampleTimed(os,MATCH.steps),extent=[0,1].map(i=>slotExtent(os,i));
+  const anchor=sequenceAnchor(os),rs=resampleTimed(os,MATCH.steps),extent=[0,1].map(i=>slotExtent(os,i)),own=[0,1].map(i=>ownFrame(os,i));
   const views=[];let alt=null;
-  if(sig.length===1)views.push(addDirection(orient(rs,sig,sig[0]===0,anchor)));
+  if(sig.length===1)views.push(addDirection(orient(rs,sig,sig[0]===0,anchor,own)));
   if(sig.length===2){
-    views.push(addDirection(orient(rs,[1,0],false,anchor)),addDirection(orient(rs,[0,1],true,anchor)));
+    views.push(addDirection(orient(rs,[1,0],false,anchor,own)),addDirection(orient(rs,[0,1],true,anchor,own)));
     const act=extent[1]>=extent[0]?1:0,pas=1-act;
-    if(extent[pas]<MATCH.passiveExtent&&extent[act]>=3*Math.max(extent[pas],.02))alt=addDirection(orient(rs,[act],act===0,anchor));
+    if(extent[pas]<MATCH.passiveExtent&&extent[act]>=3*Math.max(extent[pas],.02))alt=addDirection(orient(rs,[act],act===0,anchor,own));
   }
   return {hands:sig.length,views,alt,anchor:anchor?.kind||null,extent:Math.max(0,...sig.map(i=>extent[i])),
-    duration:os.length?os.at(-1).time-os[0].time:0,summaries:views.map(summary),altSummary:alt?summary(alt):null};
+    duration:os.length?os.at(-1).time-os[0].time:0,summaries:views.map(summary),altSummary:alt?summary(alt):null,
+    displacements:views.map(displacement),altDisplacement:alt?displacement(alt):null};
 }
 const cache=new WeakMap();
 export function describeTemplate(t){if(!cache.has(t))cache.set(t,describeObservations(t.observations));return cache.get(t)}
@@ -102,8 +137,7 @@ export const describeSequence=describeObservations;
 function handCost(x,y){
   let s=0;for(let j=0;j<63;j++){const d=x.s[j]-y.s[j];s+=d*d}
   const shape=Math.sqrt(s/63),pos=x.p&&y.p?Math.hypot(x.p[0]-y.p[0],x.p[1]-y.p[1]):0;
-  const dir=x.v&&y.v?Math.hypot(x.v[0]-y.v[0],x.v[1]-y.v[1]):0;
-  return {shape,pos,dir};
+  return {shape,pos,dir:dirOf(x,y)};
 }
 function frameCost(a,b){
   let sum=0,shape=0,pos=0,dir=0,n=0;
@@ -123,7 +157,7 @@ function frameTotal(a,b){
       const xs=x.s,ys=y.s;let s=0;for(let j=0;j<63;j++){const d=xs[j]-ys[j];s+=d*d}
       let c=Math.sqrt(s/63);
       if(x.p&&y.p)c+=MATCH.positionWeight*Math.hypot(x.p[0]-y.p[0],x.p[1]-y.p[1]);
-      if(x.v&&y.v)c+=MATCH.directionWeight*Math.hypot(x.v[0]-y.v[0],x.v[1]-y.v[1]);
+      c+=MATCH.directionWeight*dirOf(x,y);
       sum+=c;n++;
     }else if(x||y){sum+=MATCH.missingCost;n++}
   }
@@ -144,7 +178,10 @@ function dtw(Q,T){
   if(!scratch||scratch.D.length<size)scratch={D:new Float64Array(size),L:new Int32Array(size),B:new Uint8Array(size)};
   const {D,L,B}=scratch;D.fill(Infinity,0,size);
   for(let i=0;i<=skip;i++){D[i*w]=0;L[i*w]=0}
+  // Banda: evita alinear toda la plantilla con un pedacito de la seña en vivo
+  // (si no, un movimiento que solo empieza igual podría parecer la seña completa).
   for(let i=1;i<=n;i++)for(let j=1;j<=m;j++){
+    if(Math.abs(i/n-j/m)>MATCH.band)continue;
     const dg=D[(i-1)*w+j-1],up=D[(i-1)*w+j],lf=D[i*w+j-1];
     let best=dg,dir=0;if(up<best){best=up;dir=1}if(lf<best){best=lf;dir=2}
     if(best===Infinity)continue;
@@ -159,18 +196,19 @@ function dtw(Q,T){
   while(i>0&&j>0){const c=frameCost(Q[i-1],T[j-1]);shape+=c.shape;pos+=c.pos;dir+=c.dir;steps++;const b=B[i*w+j];if(b===0){i--;j--}else if(b===1)i--;else j--}
   return {d,shapeD:shape/steps,posD:pos/steps,dirD:dir/steps};
 }
-function compareViews(qView,qSummary,tViews,tSummaries){
+function compareViews(qView,qSummary,tViews,tSummaries,qDisp=null,tDisps=[]){
   let best={d:Infinity,shapeD:Infinity,posD:Infinity,dirD:Infinity,pruned:false};
   tViews.forEach((tv,i)=>{
+    if(opposite(qDisp,tDisps[i])){if(best.d===Infinity)best={...best,reversed:true};return}
     if(proxy(qSummary,tSummaries[i])>MATCH.pruneAt){if(best.d===Infinity)best={...best,pruned:true};return}
     const r=dtw(qView,tv);if(r.d<best.d)best={...r,pruned:false};
   });
   return best;
 }
 export function compareDescriptors(q,t){
-  if(q.hands&&q.hands===t.hands)return compareViews(q.views[0],q.summaries[0],t.views,t.summaries);
-  if(q.hands===2&&t.hands===1&&q.alt)return compareViews(q.alt,q.altSummary,t.views,t.summaries);
-  if(q.hands===1&&t.hands===2&&t.alt)return compareViews(q.views[0],q.summaries[0],[t.alt],[t.altSummary]);
+  if(q.hands&&q.hands===t.hands)return compareViews(q.views[0],q.summaries[0],t.views,t.summaries,q.displacements[0],t.displacements);
+  if(q.hands===2&&t.hands===1&&q.alt)return compareViews(q.alt,q.altSummary,t.views,t.summaries,q.altDisplacement,t.displacements);
+  if(q.hands===1&&t.hands===2&&t.alt)return compareViews(q.views[0],q.summaries[0],[t.alt],[t.altSummary],q.displacements[0],[t.altDisplacement]);
   return {d:Infinity,shapeD:Infinity,posD:Infinity,dirD:Infinity,incompatible:true};
 }
 

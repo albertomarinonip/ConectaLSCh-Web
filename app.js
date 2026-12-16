@@ -18,6 +18,8 @@ import {HandRecovery} from './hand-recovery.js';
 import {CameraCoach} from './camera-coach.js';
 import {describeSequence,describeTemplate,compareDescriptors,matchSign} from './sign-matcher.js';
 import {testMySigns,adviceFor} from './self-test.js';
+import {EarlyRecognizer} from './early-recognition.js';
+import {ExpressionReader,withTone,TONES} from './face-expression.js';
 const $=s=>document.querySelector(s), camera=$("#camera"), resultEl=$("#signResult"), confEl=$("#confidence"), status=$("#modelStatus");
 let stream=null,facing="user",videoHands=null,templates=[],recognizing=false,liveBuffer=[],liveLandmarksBuffer=[],lastVideoTime=-1;
 function hasSignTemplates(){return templates.some(t=>t.metadata?.captureMode!=='background')}
@@ -25,6 +27,9 @@ const motionEvent=new MotionEventSegmenter();
 // Mantiene la mano si el detector la pierde un instante (borrosa) y suaviza el temblor.
 const handRecovery=new HandRecovery({maxGapMs:300});
 const coach=new CameraCoach();
+// v2.1: decide la seña durante el movimiento y lee el tono de la cara.
+const earlyRecognizer=new EarlyRecognizer();
+const expressionReader=new ExpressionReader();
 const handTracker=new HandIdentityTracker();
 let liveObservations=[];
 let signVoiceEnabled=true;
@@ -42,9 +47,9 @@ const cameraBtn=$("#toggleCamera"), cameraStatus=$("#cameraStatus"), flipBtn=$("
 
 const signVoiceBtn=$("#toggleSignVoice"), signVoiceStatus=$("#signVoiceStatus");
 function setSignVoiceUI(){signVoiceBtn.setAttribute("aria-pressed",String(signVoiceEnabled));signVoiceBtn.textContent=signVoiceEnabled?"🔊 Voz ON":"🔇 Voz OFF";signVoiceStatus.textContent=signVoiceEnabled?"🟢 Voz de señas activa":"⚫ Voz de señas desactivada"}
-function speakSign(label){
+function speakSign(label,speech=null){
  if(!signVoiceEnabled||!label||!('speechSynthesis' in window))return;
- speechSynthesis.cancel(); const u=new SpeechSynthesisUtterance(label.charAt(0)+label.slice(1).toLowerCase()); u.lang="es-CL"; speechSynthesis.speak(u);
+ speechSynthesis.cancel(); const u=new SpeechSynthesisUtterance(speech||label.charAt(0)+label.slice(1).toLowerCase()); u.lang="es-CL"; speechSynthesis.speak(u);
 }
 signVoiceBtn.onclick=()=>{signVoiceEnabled=!signVoiceEnabled;if(!signVoiceEnabled)window.speechSynthesis?.cancel();setSignVoiceUI()};setSignVoiceUI();
 
@@ -97,13 +102,13 @@ function showRecognition(out,match={},hands=null){
  resultEl.classList.toggle('empty',!hasSignTemplates());
  if(!trainingReady){resultEl.textContent=trainingLoadError?'No se pudieron cargar Mis señas':'Cargando Mis señas…';confEl.textContent=trainingLoadError;return}
  if(!hasSignTemplates()){resultEl.textContent=personalSamples.length?'Tus señas están desactivadas':'Aún no tienes señas entrenadas.';confEl.textContent=personalSamples.length?'Actívalas desde Mis señas.':'Agrega una desde Mis señas.';return}
- if(out.speak){appendRecognizedSign(out.label);speakSign(out.label)}else if(!signTranscript.length)renderSignTranscript();
+ if(out.speak){const toned=withTone(out.label,out.tone);appendRecognizedSign(toned.text);speakSign(out.label,toned.speech)}else if(!signTranscript.length)renderSignTranscript();
  // Detection uncertainty belongs in the small status only; never overwrite a
  // confirmed transcription with 'No estoy seguro' or 'No se detectan manos'.
  if(out.speak||!recognizing||match.reason==='Detectando movimiento…')rejectionNotice=null;
  if(out.kind==='uncertain')rejectionNotice={reason:match.reason||'No estoy seguro; repite la seña.',until:performance.now()+2000};
  const notice=rejectionNotice&&performance.now()<rejectionNotice.until?rejectionNotice.reason:null;
- confEl.textContent=out.kind==='confirmed'?'Seña reconocida.':notice|| (hands===false?'Esperando la siguiente seña.':match.reason||'Reconociendo…');
+ confEl.textContent=out.kind==='confirmed'?(match.early?'Seña reconocida durante el movimiento.':'Seña reconocida.'):notice|| (hands===false?'Esperando la siguiente seña.':match.reason||'Reconociendo…');
 }
 function renderDiagnostic(){
  if(!diagnosticEnabled)return;const x=lastDiagnostic,m=x.match||{};
@@ -112,12 +117,12 @@ function renderDiagnostic(){
 }
 $('#toggleDiagnostics').onclick=()=>{diagnosticEnabled=!diagnosticEnabled;$('#toggleDiagnostics').setAttribute('aria-checked',String(diagnosticEnabled));$('#toggleDiagnostics').textContent=diagnosticEnabled?'ON':'OFF';$('#diagnosticValues').hidden=!diagnosticEnabled;renderDiagnostic()};
 
-function pauseRecognition(){recognizing=false;liveBuffer=[];bufferTimes=[];liveLandmarksBuffer=[];liveObservations=[];motionEvent.reset();lastDiagnostic={reason:'Reconocimiento detenido'};renderDiagnostic();signGate.interrupt();window.speechSynthesis?.cancel();$('#startRecognition').textContent='🤟 Iniciar reconocimiento';showRecognition({kind:'waiting'})}
+function pauseRecognition(){recognizing=false;earlyRecognizer.reset();liveBuffer=[];bufferTimes=[];liveLandmarksBuffer=[];liveObservations=[];motionEvent.reset();lastDiagnostic={reason:'Reconocimiento detenido'};renderDiagnostic();signGate.interrupt();window.speechSynthesis?.cancel();$('#startRecognition').textContent='🤟 Iniciar reconocimiento';showRecognition({kind:'waiting'})}
 $('#startRecognition').onclick=()=>{
  if(capturing||cameraBusy)return;if(!hasSignTemplates()){showRecognition({kind:'waiting'});return}if(recognizing){pauseRecognition();return}
  if(!stream||!videoHands){confEl.textContent='Primero activa la cámara y espera el detector.';return}
  if(!visualTracking.enabled)visualTracking.enable().then(()=>{syncVisualButton();updateHands(latestDetection?.result||{landmarks:[]})});
- recognizing=true;liveBuffer=[];bufferTimes=[];liveLandmarksBuffer=[];liveObservations=[];motionEvent.reset();signGate.interrupt();$('#startRecognition').textContent='⏹ Parar reconocimiento';showRecognition({kind:'waiting'});
+ recognizing=true;earlyRecognizer.reset();liveBuffer=[];bufferTimes=[];liveLandmarksBuffer=[];liveObservations=[];motionEvent.reset();signGate.interrupt();$('#startRecognition').textContent='⏹ Parar reconocimiento';showRecognition({kind:'waiting'});
 };
 function loop(id){
  if(!stream||id!==loopId)return;
@@ -133,29 +138,42 @@ function loop(id){
  const tracked=handTracker.update(result,now),snapshot=visualTracking.snapshot(now);
  const observed=multimodalFrame(tracked,snapshot,now,camera.videoWidth/camera.videoHeight),currentFeature=feature(result);
  if(result.recovered)observed.recovered=true;
+ if(observed.expression)expressionReader.push(observed.expression,now);
+ const faceEl=$('#faceExpression'),faceState=observed.expression?expressionReader.read(observed.expression):null;
+ if(faceEl){faceEl.hidden=!faceState;if(faceState){faceEl.textContent=`${TONES[faceState].emoji} ${TONES[faceState].label}`;faceEl.dataset.kind=faceState}}
  latestDetection={result,time:now,multimodal:observed,feature:currentFeature};updateHands(result);
  if(recognizing){const f=currentFeature;let match={kind:'waiting',reason:'Esperando el inicio de una seña'};
  const aspect=camera.videoWidth/camera.videoHeight;
  const liveVisual=visualDescriptor(visualTracking.snapshot(performance.now()));
+ const startBefore=motionEvent.startedAt,wasMoving=motionEvent.state==='MOVING';
  const event=motionEvent.push({feature:f,hands:result.landmarks,time:now,aspectRatio:aspect,visual:liveVisual,multimodal:observed});
+ const dynamicTemplates=templates.filter(t=>isDynamicTemplate(t,aspect)||t.metadata?.captureMode==='background');
+ let toneFrames=liveObservations.slice(-15);
  if(!f){liveBuffer=[];bufferTimes=[];liveLandmarksBuffer=[];liveObservations=[];match.reason='No se detectan manos'}else{
    liveBuffer.push(f);bufferTimes.push(now);liveObservations.push(observed);liveLandmarksBuffer.push(result.landmarks.map(h=>h.map(p=>({x:p.x,y:p.y,z:p.z}))));if(liveBuffer.length>60){liveBuffer.shift();bufferTimes.shift();liveLandmarksBuffer.shift();liveObservations.shift()}
    // Static signs may still use a stable hold. Dynamic signs are classified only
    // when their complete movement event ends, preventing held-pose false positives.
    const staticTemplates=templates.filter(t=>!isDynamicTemplate(t,aspect));
    if(staticTemplates.length)match=matchPersonalWindow(liveBuffer,bufferTimes,staticTemplates,aspect,liveLandmarksBuffer,{observations:liveObservations});
-   if(event.state==='MOVING')match={kind:'waiting',reason:'Detectando movimiento…'};
+   if(event.state==='MOVING'){
+     match={kind:'waiting',reason:'Detectando movimiento…'};
+     // v2.1: no esperar a que pares o bajes las manos.
+     const early=dynamicTemplates.some(t=>t.metadata?.captureMode==='dynamic')?earlyRecognizer.step(motionEvent,now,obs=>matchPersonalWindow([],[],dynamicTemplates,aspect,[],{eventComplete:true,observations:obs})):null;
+     if(early){match=early;toneFrames=early.frames}
+   }
  }
  if(event.completed){
    const ef=event.completed.frames.map(x=>x.feature),et=event.completed.frames.map(x=>x.time),el=event.completed.frames.map(x=>x.hands);
-   const dynamicTemplates=templates.filter(t=>isDynamicTemplate(t,aspect)||t.metadata?.captureMode==='background');
    const ev=event.completed.frames.map(x=>x.visual||null);
-   match=dynamicTemplates.length?matchPersonalWindow(ef,et,dynamicTemplates,aspect,el,{eventComplete:true,visualFrames:ev,observations:event.completed.frames.map(x=>x.multimodal)}):match;
+   toneFrames=event.completed.frames.map(x=>x.multimodal);
+   if(earlyRecognizer.alreadySaid(event.completed.frames[0].time)){match={kind:'waiting',reason:'Ya dicha durante el movimiento'};if(f)signGate.hold(earlyRecognizer.lastLabel,f)}
+   else match=dynamicTemplates.length?matchPersonalWindow(ef,et,dynamicTemplates,aspect,el,{eventComplete:true,visualFrames:ev,observations:event.completed.frames.map(x=>x.multimodal)}):match;
    liveBuffer=[];bufferTimes=[];liveLandmarksBuffer=[];liveObservations=[];
  }
- if(event.completed)match.eventId=event.completed.id;
- if(event.aborted)match={kind:'uncertain',reason:event.aborted};
+ if(event.completed&&!match.early)match.eventId=event.completed.id;
+ if(event.aborted){const said=wasMoving&&earlyRecognizer.alreadySaid(startBefore);if(wasMoving)earlyRecognizer.ended(startBefore,/final estable/.test(event.aborted)?'timeout':'other',now);match=said?{kind:'waiting',reason:'Ya dicha durante el movimiento'}:{kind:'uncertain',reason:event.aborted}}
  const out=signGate.step({now:clock.time,hands:!!f,pose:f,match});
+ if(out.speak)out.tone=expressionReader.toneOf(toneFrames.filter(Boolean));
  lastDiagnostic={match,kind:out.kind,inferenceMs:completed-now,reason:!f?'No se detectan manos':out.speak?'Seña confirmada':out.kind==='confirmed'?'Confirmada; voz ya emitida':signGate.latched?'Voz bloqueada hasta retirar o cambiar la mano':match.kind==='candidate'?'Pendiente de estabilidad':match.reason};
  if(out.clearBuffer){liveBuffer=[];bufferTimes=[];liveLandmarksBuffer=[];liveObservations=[];lastDiagnostic.reason='Cambio de manos; reuniendo una nueva secuencia'}showRecognition(out,match,!!f);
  }else lastDiagnostic={reason:'Reconocimiento detenido',inferenceMs:completed-now};
@@ -420,8 +438,8 @@ try{const pending=sessionStorage.getItem('conectalsch-update-transcript'),draft=
 
 if('serviceWorker' in navigator){
  let registration=null,updating=false;
- navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).then(r=>{registration=r;const pending=()=>{if(r.waiting)$('#updateNotice').hidden=false};pending();r.addEventListener('updatefound',()=>{const worker=r.installing;worker?.addEventListener('statechange',()=>{if(worker.state==='installed')pending()})});r.update().catch(()=>{})}).catch(()=>{});
- $('#applyUpdate').onclick=()=>{if(!registration?.waiting)return;if(capturing||savingSamples){$('#updateNotice span').textContent='Termina de grabar o guardar antes de actualizar.';return}try{sessionStorage.setItem('conectalsch-update-transcript',JSON.stringify(subtitleSegments))}catch{}stopCamera();stopListening();updating=true;registration.waiting.postMessage({type:'ACTIVATE_UPDATE'})};
+ navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).then(r=>{registration=r;const pending=()=>{$('#updateNotice').hidden=!(r.waiting&&navigator.serviceWorker.controller)};pending();r.addEventListener('updatefound',()=>{const worker=r.installing;worker?.addEventListener('statechange',()=>{if(worker.state==='installed')pending()})});r.update().catch(()=>{})}).catch(()=>{});
+ $('#applyUpdate').onclick=()=>{if(!registration?.waiting){$('#updateNotice').hidden=true;return}if(capturing||savingSamples){$('#updateNotice span').textContent='Termina de grabar o guardar antes de actualizar.';return}try{sessionStorage.setItem('conectalsch-update-transcript',JSON.stringify(subtitleSegments))}catch{}stopCamera();stopListening();updating=true;registration.waiting.postMessage({type:'ACTIVATE_UPDATE'})};
  navigator.serviceWorker.addEventListener('controllerchange',()=>{if(updating)location.reload()});
 }
 

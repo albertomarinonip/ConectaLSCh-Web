@@ -106,3 +106,15 @@ test('el comparador nuevo es rápido: 100 ejemplos en menos de medio segundo',()
   assert.ok(performance.now()-t0<500,`${(performance.now()-t0).toFixed(0)} ms`);
   assert.equal(MATCH.votes,2);
 });
+test('v2.1: el movimiento en dirección contraria no es la misma seña',()=>{
+  const up=frames({path:p=>[.33,.52-.16*p],curl:.9});
+  const r=matchSign(up,templates(),{eventComplete:true});
+  assert.ok(r.kind!=='candidate'||r.label!=='TOMAR',JSON.stringify([r.kind,r.label]));
+});
+test('v2.1: sin hombros ni cara visibles, la dirección del movimiento igual se compara',()=>{
+  const strip=os=>os.map(o=>({...o,pose:null,face:null}));
+  const T=templates().map(t=>({...t,observations:strip(t.observations)}));
+  assert.equal(matchSign(strip(OLA({seed:51,jitter:.004})),T,{eventComplete:true}).label,'OLA');
+  const upDown=strip(frames({path:p=>[.3,.3+.25*Math.sin(p*Math.PI)]}));
+  assert.notEqual(matchSign(upDown,T,{eventComplete:true}).kind,'candidate');
+});

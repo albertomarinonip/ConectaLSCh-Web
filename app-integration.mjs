@@ -105,6 +105,9 @@ for(const side of ['Right','Left']){
   const before=spoken.length;control.side=side;control.motionAt=now+250;
   await until(()=>spoken.length>before);
   assert.equal(spoken.at(-1),'Hola');
+  // v2.1: puede decirse durante el movimiento; esperar a que la mano termine antes de la siguiente seña.
+  for(let i=0;i<50;i++)await tick();
+  assert.equal(spoken.length,before+1,'una sola vez por seña');
 }
 const before=spoken.length;control.mode='unknown';control.motionAt=now+250;for(let i=0;i<50;i++)await tick();assert.equal(spoken.length,before);
 control.mode='none';for(let i=0;i<20;i++)await tick();assert.match(elements.get('#signResult').textContent,/HOLA/);

@@ -58,6 +58,9 @@ export class SignGate{
  clearCandidate(){this.candidate='';this.since=0;this.count=0}
  // Pausing or a dropped frame must not release an already spoken sign.
  interrupt(){this.clearCandidate();this.absentSince=null;this.changedSince=null;this.lastAt=null}
+ // v2.1: una seña dicha durante el movimiento sigue "activa" hasta que la mano cambie o salga,
+ // igual que si se hubiera dicho al final (evita leer la postura final como otra seña).
+ hold(label,pose){this.latched=label;this.pose=pose?.slice()||null;this.changedSince=null;this.clearCandidate()}
  step({now,hands,pose=null,match={kind:'waiting'}}){
  if(this.lastAt!==null&&now-this.lastAt>LIMITS.maxGapMs){this.clearCandidate();this.absentSince=null;this.changedSince=null}
  this.lastAt=now;

@@ -282,3 +282,11 @@ button:disabled{opacity:1;background:#dfe5ec;border-color:#dfe5ec;color:#6a7a90}
 .test-results li[data-kind=warn]{border-color:var(--amber);background:var(--amber-soft)}
 .test-results li[data-kind=warn] span{color:#5a3600}
 #captureCount[hidden],#captureCountLabel[hidden],#captureCountHint[hidden]{display:none}
+
+/* ===== v2.1.0 — expresión de la cara ===== */
+.face-badge{position:absolute;right:20px;top:20px;z-index:4;display:inline-flex;align-items:center;gap:6px;border:2px solid var(--line);border-radius:999px;padding:6px 12px;font-size:14px;font-weight:700;white-space:nowrap;background:var(--card);color:var(--ink)}
+.face-badge[data-kind=smile]{background:var(--ok-soft);border-color:var(--ok);color:var(--ok)}
+.face-badge[data-kind=question]{background:var(--cobalt-soft);border-color:var(--cobalt);color:var(--cobalt)}
+.videoWrap.idle .face-badge{display:none}
+.mode-full .face-badge{top:calc(76px + env(safe-area-inset-top))}
+@media(max-width:420px){.face-badge{top:66px;right:auto;left:20px}.camera-coach{top:112px}.mode-full .face-badge{top:calc(122px + env(safe-area-inset-top))}.mode-full .camera-coach{top:calc(168px + env(safe-area-inset-top))}}

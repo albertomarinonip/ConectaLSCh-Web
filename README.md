@@ -3,6 +3,12 @@
 Prototipo web (PWA) para comunicación con lengua de señas chilena: **señas → texto y voz**, **voz → subtítulos**, y **deletreo con el alfabeto manual**.
 Estado: alfa. El reconocimiento aprende de los ejemplos que grabas tú; aún no hay un modelo LSCh entrenado.
 
+## v2.1.0: durante el movimiento y tono de la cara
+
+- La seña se dice **mientras la haces** (`early-recognition.js`), sin esperar a que pares o bajes las manos. No se repite si sigues haciendo la misma seña sin pausa.
+- **Tono de la cara** (`face-expression.js`): 😊 sonrisa → «¡HOLA!», 🤨 cejas arriba → «¿HOLA?». La cara no cambia la palabra.
+- Detalle y mediciones: `docs/REVISION-v2.1.0.md`.
+
 ## Reconocimiento v2.0.0
 
 Comparador nuevo en `sign-matcher.js` (detalle y mediciones en `docs/REVISION-v2.0.0.md`):
