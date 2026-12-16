@@ -29,7 +29,10 @@ export const MATCH=Object.freeze({
   minIdentity:.5,
   reverseDisplacement:.15, // si ambos movimientos van en línea (no de ida y vuelta, como saludar)
   reverseStraight:.5,      // y en direcciones opuestas (más de ~107°),
-  reverseCos:-.3           // no es la misma seña: «dar» no es «recibir»
+  reverseCos:-.3,          // no es la misma seña: «dar» no es «recibir»
+  // v2.2: buscar una seña al final de un movimiento largo (por ejemplo, después de una seña
+  // que no está grabada). Cada ejemplo se compara con el último trozo de su propio largo.
+  spotRatio:1.2,spotPadMs:250,spotStepMs:250
 });
 
 const median=a=>{const s=[...a].sort((x,y)=>x-y);return s.length?s[s.length>>1]:null};
@@ -192,9 +195,10 @@ function dtw(Q,T){
   for(let i=n-skip;i<=n;i++){const k=i*w+m;if(L[k]&&D[k]/L[k]<d){d=D[k]/L[k];end=i}}
   if(end<0)return {d:Infinity,shapeD:Infinity,posD:Infinity,dirD:Infinity};
   // Recorrer el camino para informar forma, posición y dirección por separado.
-  let i=end,j=m,shape=0,pos=0,dir=0,steps=0;
-  while(i>0&&j>0){const c=frameCost(Q[i-1],T[j-1]);shape+=c.shape;pos+=c.pos;dir+=c.dir;steps++;const b=B[i*w+j];if(b===0){i--;j--}else if(b===1)i--;else j--}
-  return {d,shapeD:shape/steps,posD:pos/steps,dirD:dir/steps};
+  let i=end,j=m,shape=0,pos=0,dir=0,steps=0,first=end-1;
+  while(i>0&&j>0){first=i-1;const c=frameCost(Q[i-1],T[j-1]);shape+=c.shape;pos+=c.pos;dir+=c.dir;steps++;const b=B[i*w+j];if(b===0){i--;j--}else if(b===1)i--;else j--}
+  // v2.2: dónde empieza y termina la seña dentro del movimiento en vivo (para encadenar señas).
+  return {d,shapeD:shape/steps,posD:pos/steps,dirD:dir/steps,startStep:first,endStep:end-1,steps:n};
 }
 function compareViews(qView,qSummary,tViews,tSummaries,qDisp=null,tDisps=[]){
   let best={d:Infinity,shapeD:Infinity,posD:Infinity,dirD:Infinity,pruned:false};
@@ -220,7 +224,7 @@ function channelOk(t,quality){
   return !(t.metadata?.requiredChannels||[]).some(c=>(c==='face'?quality.faceCoverage:quality.poseCoverage)<.7);
 }
 // observations: secuencia en vivo. templates: ejemplos guardados (versión 4).
-export function matchSign(observations,templates,{eventComplete=false,diagnostics=false}={}){
+export function matchSign(observations,templates,{eventComplete=false,diagnostics=false,spot=false}={}){
   if(observations.length<8)return {kind:'waiting',reason:'Reuniendo movimiento'};
   const dynamicQuery=!!eventComplete;
   const os=dynamicQuery?observations:staticWindow(observations);
@@ -230,19 +234,33 @@ export function matchSign(observations,templates,{eventComplete=false,diagnostic
   if(quality.identityCoverage<MATCH.minIdentity)return {kind:'uncertain',reason:'No pude seguir bien cada mano; repite la seña'};
   const q=describeObservations(os);
   if(!q.hands)return {kind:'uncertain',reason:'No se detectan manos suficientes'};
-  const elapsed=q.duration,comparisons=[];
+  const comparisons=[],crops=new Map();
+  // spot: si el movimiento en vivo es bastante más largo que el ejemplo, comparar solo su final.
+  const viewFor=desc=>{
+    if(!spot||!dynamicQuery)return {key:null,q,os};
+    const want=desc.duration*MATCH.spotRatio+MATCH.spotPadMs;
+    if(q.duration<=want+MATCH.spotStepMs)return {key:null,q,os};
+    const key=Math.ceil(want/MATCH.spotStepMs);
+    if(!crops.has(key)){
+      const from=os.at(-1).time-key*MATCH.spotStepMs,sub=os.filter(o=>o.time>=from);
+      crops.set(key,sub.length>=8?{key,q:describeObservations(sub),os:sub}:{key:null,q,os});
+    }
+    return crops.get(key);
+  };
   for(const t of templates){
     const mode=t.metadata?.captureMode;if(mode==='background')continue;
     if((mode==='dynamic')!==dynamicQuery)continue;
     if(!channelOk(t,quality))continue;
-    const desc=describeTemplate(t);
+    const desc=describeTemplate(t),view=viewFor(desc),qq=view.q;
+    if(!qq.hands)continue;
     if(dynamicQuery){
+      const elapsed=qq.duration;
       if(elapsed<Math.max(250,desc.duration*.4)||elapsed>desc.duration*2.6+600)continue;
       // Una seña con movimiento necesita movimiento en vivo (no basta una postura quieta).
-      if(q.extent<Math.max(.1,Math.min(desc.extent*.4,.45)))continue;
+      if(qq.extent<Math.max(.1,Math.min(desc.extent*.4,.45)))continue;
     }
-    const r=compareDescriptors(q,desc);if(!Number.isFinite(r.d))continue;
-    comparisons.push({label:t.label,d:r.d,shapeD:r.shapeD,posD:r.posD,motionD:r.dirD,id:t.id,dynamic:mode==='dynamic',variant:t.metadata?.variant});
+    const r=compareDescriptors(qq,desc);if(!Number.isFinite(r.d))continue;
+    comparisons.push({label:t.label,d:r.d,shapeD:r.shapeD,posD:r.posD,motionD:r.dirD,id:t.id,dynamic:mode==='dynamic',variant:t.metadata?.variant,startStep:r.startStep,endStep:r.endStep,steps:r.steps,crop:view.key,t0:view.os[0].time,t1:view.os.at(-1).time});
   }
   const groups=new Map();for(const c of comparisons){if(!groups.has(c.label))groups.set(c.label,[]);groups.get(c.label).push(c)}
   const scored=[];
@@ -263,10 +281,14 @@ export function matchSign(observations,templates,{eventComplete=false,diagnostic
   // El ejemplo más parecido de todos (aunque su seña tenga un solo ejemplo) debe ser de la seña elegida.
   const rival=comparisons.filter(c=>c.label!==best.label).sort((a,b)=>a.d-b.d)[0];
   if(rival&&rival.d<=best.rawBestD)return {kind:'uncertain',...details,best,second,margin,reason:`Se parece más a ${rival.label}; graba otro ejemplo de esa seña`};
+  const bq=best.crop!=null&&crops.get(best.crop)?.q||q;
   for(const t of templates){
     if(t.metadata?.captureMode!=='background'||!channelOk(t,quality))continue;
-    const r=compareDescriptors(q,describeTemplate(t));
+    const r=compareDescriptors(bq,describeTemplate(t));
     if(r.d<=best.d+MATCH.negativeMargin)return {kind:'uncertain',...details,best,second,margin,reason:'Se parece a un movimiento que marcaste como «no es seña»'};
   }
-  return {kind:'candidate',...details,label:best.label,d:best.d,dynamic:best.dynamic,best,second,margin,eventComplete:dynamicQuery,reason:'Coincide con tus ejemplos'};
+  // v2.2: momento (en ms del video) en que empieza y termina la seña reconocida.
+  const t0=best.t0??os[0].time,t1=best.t1??os.at(-1).time,at=k=>t0+(t1-t0)*k/Math.max(1,best.steps-1);
+  const span=Number.isFinite(best.endStep)?{startTime:at(best.startStep),endTime:at(best.endStep)}:{};
+  return {kind:'candidate',...details,label:best.label,d:best.d,dynamic:best.dynamic,best,second,margin,eventComplete:dynamicQuery,...span,reason:'Coincide con tus ejemplos'};
 }

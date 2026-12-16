@@ -3,6 +3,20 @@
 Prototipo web (PWA) para comunicación con lengua de señas chilena: **señas → texto y voz**, **voz → subtítulos**, y **deletreo con el alfabeto manual**.
 Estado: alfa. El reconocimiento aprende de los ejemplos que grabas tú; aún no hay un modelo LSCh entrenado.
 
+## v2.2.1: todo automático
+
+- Al abrir **Señas** (o volver a la app) con señas grabadas, la **cámara y el reconocimiento parten solos**. «Iniciar reconocimiento» enciende la cámara con un solo toque.
+- «Parar» y «Cámara OFF» se respetan al cambiar de pestaña. La pantalla no se apaga mientras la cámara está encendida.
+- La voz necesita un primer toque en la página (iPhone y Chrome): aparece «🔇 Toca aquí para activar la voz» sobre la cámara.
+- Detalle: `docs/REVISION-v2.2.1.md`.
+
+## v2.2.0: redacción (señas seguidas → una frase)
+
+- Las señas que haces una tras otra forman **una frase** (`sentence.js`): HOLA + CÓMO ESTÁS → «Hola, ¿cómo estás?». La frase se va armando en pantalla («Hola …») y termina tras **2 s quieto**; la voz la dice entera una vez. Opción «Habla cada seña» para el modo anterior.
+- **Señas encadenadas sin pausa** (`early-recognition.js`): después de decir una seña, sigue su movimiento hasta que termina y busca la siguiente desde ahí. Una seña no grabada en medio ya no bloquea la siguiente (`sign-matcher.js`, opción `spot`).
+- Orden de las palabras: el de las señas (no se reordena la gramática de la LSCh).
+- Detalle y mediciones: `docs/REVISION-v2.2.0.md`.
+
 ## v2.1.0: durante el movimiento y tono de la cara
 
 - La seña se dice **mientras la haces** (`early-recognition.js`), sin esperar a que pares o bajes las manos. No se repite si sigues haciendo la misma seña sin pausa.

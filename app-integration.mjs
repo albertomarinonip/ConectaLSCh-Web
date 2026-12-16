@@ -50,14 +50,14 @@ function landmarks(){
   return {landmarks:control.mode==='none'?[]:[h],handednesses:control.mode==='none'?[]:[[{categoryName:control.side,score:.99}]]};
 }
 const c={console,crypto:webcrypto,Blob,URL:Url,performance:{now:()=>now},localStorage:store,sessionStorage:store,
-  document:{querySelector:s=>{if(!elements.has(s))throw Error('Missing UI element '+s);return elements.get(s)},createElement:t=>new Element(t),addEventListener(){},hidden:false},
+  document:{querySelector:s=>{if(!elements.has(s))throw Error('Missing UI element '+s);return elements.get(s)},createElement:t=>new Element(t),addEventListener(type,fn){if(type==='visibilitychange')c.visibilityHandlers.push(fn)},hidden:false},
   navigator:{mediaDevices:{getUserMedia:async()=>({getTracks:()=>[{stop(){}}]})}},
   speechSynthesis:{cancel(){},speak:u=>spoken.push(u.text)},SpeechSynthesisUtterance:class{constructor(t){this.text=t}},
   SpeechRecognition:class{constructor(){c.testRec=this}start(){this.onstart?.()}stop(){this.onend?.()}},
   MutationObserver:class{observe(){}},confirm:()=>true,scrollTo(){},
   setTimeout:(fn,ms)=>{const id=++nextId;timers.set(id,{fn,due:now+ms});return id},clearTimeout:id=>timers.delete(id),
   requestAnimationFrame:fn=>{const id=++nextId;frames.set(id,fn);return id},cancelAnimationFrame:id=>frames.delete(id)};
-c.window=c;const context=vm.createContext(c),modules=new Map();
+c.window=c;c.visibilityHandlers=[];c.fireVisibility=()=>{for(const fn of c.visibilityHandlers)fn()};const context=vm.createContext(c),modules=new Map();
 const visionSource=`export function handModel(){return Promise.resolve({detectForVideo:()=>detect()})}
 export async function visionContext(){return {files:{},lib:{FaceLandmarker:{createFromOptions:async()=>({close(){},detectForVideo:()=>({faceLandmarks:[]})})},PoseLandmarker:{createFromOptions:async()=>({close(){},detectForVideo:()=>({landmarks:[]})})}}}}`;
 c.detect=landmarks;
@@ -99,19 +99,62 @@ elements.get('#exportDataset').click();const dataset=JSON.parse(await downloads.
 elements.get('#exportSamples').click();const backup=JSON.parse(await downloads.at(-1).blob.text());assert.equal(backup.version,3);
 if(process.env.CONNECTA_QA_DATASET)fs.writeFileSync(process.env.CONNECTA_QA_DATASET,JSON.stringify(dataset));
 console.log('PASS v4 sample storage and dataset/backup export through the actual UI handlers');
-elements.get('#tab-signs').click();if(elements.get('#cameraStatus').textContent.includes('desactivada'))await elements.get('#toggleCamera').click();control.auto=false;control.motionAt=null;control.mode='present';
-elements.get('#startRecognition').click();
+// v2.2.1: al ir a Señas con señas grabadas, la cámara y el reconocimiento parten solos (sin tocar botones).
+control.auto=false;control.motionAt=null;control.mode='present';
+elements.get('#tab-signs').click();
+await until(()=>elements.get('#startRecognition').textContent.includes('Parar'));
+assert.match(elements.get('#cameraStatus').textContent,/activa/);
+// La voz necesita un primer toque en la página (iPhone/Chrome): se avisa sobre la cámara y el toque la activa.
+assert.equal(elements.get('#voiceUnlock').hidden,false,'avisa que la voz necesita un toque');
+elements.get('#voiceUnlock').click();assert.equal(elements.get('#voiceUnlock').hidden,true);assert.equal(spoken.at(-1),' ','el toque desbloquea la voz sin sonido');
+console.log('PASS v2.2.1 automatic start: camera and recognition start on their own; voice unlock notice');
 for(const side of ['Right','Left']){
   const before=spoken.length;control.side=side;control.motionAt=now+250;
   await until(()=>spoken.length>before);
-  assert.equal(spoken.at(-1),'Hola');
+  assert.match(spoken.at(-1),/^Hola/);
   // v2.1: puede decirse durante el movimiento; esperar a que la mano termine antes de la siguiente seña.
   for(let i=0;i<50;i++)await tick();
   assert.equal(spoken.length,before+1,'una sola vez por seña');
 }
 const before=spoken.length;control.mode='unknown';control.motionAt=now+250;for(let i=0;i<50;i++)await tick();assert.equal(spoken.length,before);
-control.mode='none';for(let i=0;i<20;i++)await tick();assert.match(elements.get('#signResult').textContent,/HOLA/);
+control.mode='none';for(let i=0;i<20;i++)await tick();assert.match(elements.get('#signResult').textContent,/Hola/);
 elements.get('#tab-listen').click();elements.get('#toggleListening').click();const phrase=[{transcript:'Prueba de voz.'}];phrase.isFinal=true;c.testRec.onresult({resultIndex:0,results:[phrase]});assert.match(elements.get('#subtitleHistory').textContent,/Prueba de voz/);
+// v2.2: dos señas seguidas forman una sola frase; la voz la dice una vez al terminar.
+elements.get('#tab-signs').click();elements.get('#clearSigns').click();
+await until(()=>elements.get('#startRecognition').textContent.includes('Parar'));   // vuelve a partir solo
+{
+  const before=spoken.length;control.mode='present';control.side='Right';
+  for(let rep=0;rep<2;rep++){
+    control.mode='none';for(let i=0;i<4;i++)await tick();              // bajar la mano
+    control.mode='present';control.motionAt=now+250;                     // subirla y hacer la seña
+    for(let i=0;i<34;i++)await tick();
+  }
+  assert.equal(spoken.length,before,'la voz espera el final de la frase');
+  assert.match(elements.get('#signResult').textContent,/Hola …/,'la frase se va armando en pantalla');
+  for(let i=0;i<60;i++)await tick();
+  assert.deepEqual(spoken.slice(before),['Hola.'],'la misma seña dos veces seguidas cuenta una vez; la voz habla una sola vez');
+  assert.match(elements.get('#signResult').textContent,/Hola\./);
+  assert.doesNotMatch(elements.get('#signResult').textContent,/…/,'la frase quedó cerrada');
+}
+console.log('PASS v2.2 sentence: signs build one sentence on screen; voice speaks once when it ends');
+// v2.2.1: lo que la persona elige se respeta al cambiar de pestaña.
+{
+  const rec=elements.get('#startRecognition'),cam=elements.get('#toggleCamera'),camStatus=()=>elements.get('#cameraStatus').textContent;
+  rec.click();assert.match(rec.textContent,/Iniciar/,'Parar detiene el reconocimiento');
+  elements.get('#tab-listen').click();elements.get('#tab-signs').click();
+  await until(()=>/activa/.test(camStatus()));for(let i=0;i<10;i++)await tick();
+  assert.match(rec.textContent,/Iniciar/,'después de Parar no vuelve a partir solo');
+  rec.click();await until(()=>rec.textContent.includes('Parar'));
+  cam.click();assert.match(camStatus(),/desactivada/,'Cámara OFF apaga la cámara');assert.match(rec.textContent,/Iniciar/);
+  elements.get('#tab-listen').click();elements.get('#tab-signs').click();for(let i=0;i<10;i++)await tick();
+  assert.match(camStatus(),/desactivada/,'después de Cámara OFF no se enciende sola');
+  rec.click();assert.match(rec.textContent,/Encendiendo/,'un toque enciende la cámara…');
+  await until(()=>rec.textContent.includes('Parar'));assert.match(camStatus(),/activa/,'…y empieza a reconocer');
+  // Al salir de la app y volver, vuelve a partir solo.
+  c.document.hidden=true;c.fireVisibility();assert.match(camStatus(),/desactivada/);
+  c.document.hidden=false;c.fireVisibility();await until(()=>rec.textContent.includes('Parar'));
+}
+console.log('PASS v2.2.1 choices respected: Parar and Cámara OFF stay; one tap starts both; returning to the app restarts');
 console.log('PASS main camera loop: each hand variant recognized; unknown silent; transcript retained; voice input intact');
 // v2.0: grabar 3 repeticiones seguidas y guardarlas juntas.
 elements.get('#tab-samples').click();

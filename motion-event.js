@@ -4,11 +4,14 @@ import {handShape,handScale} from './multimodal-frame.js';
 // temblor normal del detector no impida terminar la seña; (2) una seña también termina cuando
 // las manos bajan y salen de la cámara (el final natural), recortando la bajada.
 export const SEGMENT=Object.freeze({startActivity:.04,quietActivity:.022,quietMs:200,minDurationMs:260,minFrames:8,
-  missingToleranceMs:120,timeoutMs:4500,exitMinDurationMs:400,exitDescent:.8,exitBottom:.86,maxTrim:.4});
+  missingToleranceMs:120,timeoutMs:4500,exitMinDurationMs:400,exitDescent:.8,exitBottom:.86,maxTrim:.4,maxEventMs:15000});
 const slotsOf=o=>o?.multimodal?.slots||o?.hands||[];
 export class MotionEventSegmenter {
   constructor(){this.reset()}
-  reset(){this.state='READY';this.pre=[];this.event=[];this.prev=null;this.activeCount=0;this.activeSince=null;this.quietSince=null;this.startedAt=0;this.lastActivity=0;this.missingSince=null;this.recent=[]}
+  reset(){this.state='READY';this.pre=[];this.event=[];this.prev=null;this.activeCount=0;this.activeSince=null;this.quietSince=null;this.startedAt=0;this.lastActivity=0;this.missingSince=null;this.recent=[];this.aliveFrom=0}
+  // v2.2: en una frase sin pausas, cada seña reconocida renueva el límite de 4,5 s
+  // (el límite cuenta desde la última seña, hasta un máximo de 15 s por movimiento).
+  extend(time){if(this.state==='MOVING')this.aliveFrom=Math.max(this.aliveFrom,time)}
   _activity(obs,aspect){
     if(!this.prev)return 0;
     const dt=obs.time-this.prev.time;if(dt<=0)return 0;
@@ -84,7 +87,7 @@ export class MotionEventSegmenter {
         this.reset();this.prev=obs;return {state:'COMPLETE',activity,completed};
       }
       // A timeout is not evidence that a linguistic movement was completed.
-      if(duration>=SEGMENT.timeoutMs){this.reset();return {state:'READY',activity,completed:null,aborted:'La seña no tuvo un final estable'} }
+      if(time-Math.max(this.startedAt,this.aliveFrom)>=SEGMENT.timeoutMs||duration>=SEGMENT.maxEventMs){this.reset();return {state:'READY',activity,completed:null,aborted:'La seña no tuvo un final estable'} }
     }
     this.prev=obs;return {state:this.state,completed:null,activity};
   }

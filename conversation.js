@@ -4,7 +4,7 @@
 const $=s=>document.querySelector(s);
 const convo=$('#convo');
 const MODES=['chat','full','face'];
-let mode='chat',signCount=0,lastMe='',lastThem='';
+let mode='chat',signBubbles=[],lastMe='',lastThem='';
 const messages=[];
 
 // ---------- burbujas ----------
@@ -24,6 +24,7 @@ function add(who,text){
   convo.insertBefore(b,$('#convoInterim'));
   if(who==='them')lastThem=text;else lastMe=text;
   updateStages();scrollEnd();
+  return b;
 }
 function setInterim(text){
   let el=$('#convoInterim');
@@ -31,14 +32,19 @@ function setInterim(text){
   el.textContent=text?text+'…':'';el.hidden=!text;if(text){if(!messages.length&&convo.querySelector('.convo-empty'))convo.querySelector('.convo-empty').remove();scrollEnd()}
 }
 function scrollEnd(){convo.scrollTop=convo.scrollHeight;if(mode==='chat'){const r=convo.getBoundingClientRect();if(r.bottom>innerHeight)convo.lastElementChild?.scrollIntoView({block:'nearest'})}}
-function clearAll(){messages.length=0;lastMe='';lastThem='';convo.replaceChildren();renderEmpty();updateStages()}
+function clearAll(){messages.length=0;signBubbles=[];lastMe='';lastThem='';convo.replaceChildren();renderEmpty();updateStages()}
 
 // ---------- tus señas: leer lo que app.js agrega en #signResult ----------
+// v2.2: la última línea puede ser una frase en curso (clase «open»): su burbuja se va completando.
 new MutationObserver(()=>{
-  const lines=[...document.querySelectorAll('#signResult .signTranscriptLine')].map(l=>l.textContent);
-  if(lines.length<signCount)signCount=0;
-  for(const l of lines.slice(signCount))add('me',l);
-  signCount=lines.length;
+  const lines=[...document.querySelectorAll('#signResult .signTranscriptLine')].map(l=>({text:l.textContent,open:l.classList.contains('open')}));
+  if(lines.length<signBubbles.length)signBubbles=[];
+  lines.forEach((l,i)=>{
+    let b=signBubbles[i];
+    if(!b){b=add('me',l.text);if(!b)return;signBubbles[i]=b}
+    else if(b.querySelector('.txt').textContent!==l.text){b.querySelector('.txt').textContent=l.text;lastMe=l.text;updateStages();scrollEnd()}
+    b.classList.toggle('composing',l.open);
+  });
 }).observe($('#signResult'),{childList:true,subtree:true});
 $('#clearSigns')?.addEventListener('click',clearAll);
 

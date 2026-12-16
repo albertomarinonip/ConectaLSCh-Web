@@ -21,8 +21,9 @@ function run(frames,T){
     const hands=o.slots.filter(Boolean),f=hands.length?Array(126).fill(.1):null;
     const start=seg.startedAt,moving=seg.state==='MOVING';
     const ev=seg.push({time:o.time,feature:f,hands,multimodal:o,aspectRatio:o.aspectRatio});
-    if(seg.state==='MOVING'){const m=early.step(seg,o.time,obs=>matchPersonalWindow([],[],T,o.aspectRatio,[],{eventComplete:true,observations:obs}));if(m)said.push({label:m.label,at:o.time,when:'durante'})}
-    if(ev.completed&&!early.alreadySaid(ev.completed.frames[0].time)){const m=matchPersonalWindow([],[],T,o.aspectRatio,[],{eventComplete:true,observations:ev.completed.frames.map(x=>x.multimodal)});if(m.kind==='candidate')said.push({label:m.label,at:o.time,when:'al final'})}
+    const cmp=(obs,{label=null,spot=false}={})=>matchPersonalWindow([],[],label?T.filter(t=>t.label===label):T,o.aspectRatio,[],{eventComplete:true,observations:obs,spot});
+    if(seg.state==='MOVING'){const m=early.step(seg,o.time,cmp);if(m)said.push({label:m.label,at:o.time,when:'durante'})}
+    if(ev.completed){const rest=early.remainder(ev.completed.frames);if(rest){const m=cmp(rest.map(x=>x.multimodal),{spot:true});if(m.kind==='candidate'&&!(rest!==ev.completed.frames&&m.label===early.current))said.push({label:m.label,at:o.time,when:rest===ev.completed.frames?'final':'resto'})}}
     if(ev.aborted&&moving)early.ended(start,/final estable/.test(ev.aborted)?'timeout':'other',o.time);
   }
   return said;

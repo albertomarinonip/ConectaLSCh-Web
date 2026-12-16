@@ -20,6 +20,7 @@ import {describeSequence,describeTemplate,compareDescriptors,matchSign} from './
 import {testMySigns,adviceFor} from './self-test.js';
 import {EarlyRecognizer} from './early-recognition.js';
 import {ExpressionReader,withTone,TONES} from './face-expression.js';
+import {SentenceBuilder} from './sentence.js';
 const $=s=>document.querySelector(s), camera=$("#camera"), resultEl=$("#signResult"), confEl=$("#confidence"), status=$("#modelStatus");
 let stream=null,facing="user",videoHands=null,templates=[],recognizing=false,liveBuffer=[],liveLandmarksBuffer=[],lastVideoTime=-1;
 function hasSignTemplates(){return templates.some(t=>t.metadata?.captureMode!=='background')}
@@ -34,6 +35,9 @@ const handTracker=new HandIdentityTracker();
 let liveObservations=[];
 let signVoiceEnabled=true;
 const signTranscript=[];
+// v2.2: redacción. Las señas seguidas forman una frase; la voz la dice al terminar (o cada seña, si lo eliges).
+const sentence=new SentenceBuilder();
+let voiceMode='sentence';try{if(localStorage.getItem('conectalsch-voz')==='sign')voiceMode='sign'}catch{}
 const observationClock=new ObservationClock();
 let lastCompletedAt=0,bufferTimes=[],diagnosticEnabled=false,lastDiagnostic={};
 const signGate=new SignGate();
@@ -51,7 +55,26 @@ function speakSign(label,speech=null){
  if(!signVoiceEnabled||!label||!('speechSynthesis' in window))return;
  speechSynthesis.cancel(); const u=new SpeechSynthesisUtterance(speech||label.charAt(0)+label.slice(1).toLowerCase()); u.lang="es-CL"; speechSynthesis.speak(u);
 }
-signVoiceBtn.onclick=()=>{signVoiceEnabled=!signVoiceEnabled;if(!signVoiceEnabled)window.speechSynthesis?.cancel();setSignVoiceUI()};setSignVoiceUI();
+signVoiceBtn.onclick=()=>{signVoiceEnabled=!signVoiceEnabled;if(!signVoiceEnabled)window.speechSynthesis?.cancel();setSignVoiceUI();updateVoiceHint()};setSignVoiceUI();
+// v2.2.1: el iPhone (y Chrome) no dejan hablar a una página hasta que la persona la toca una vez.
+// Como ahora todo parte solo, se avisa en la cámara y el primer toque desbloquea la voz.
+let speechUnlocked=false;
+function updateVoiceHint(){const el=$('#voiceUnlock');el.hidden=speechUnlocked||!signVoiceEnabled||!recognizing||!('speechSynthesis' in window)}
+function unlockSpeech(){
+ if(speechUnlocked)return;speechUnlocked=true;
+ try{const u=new SpeechSynthesisUtterance(' ');u.volume=0;u.lang='es-CL';window.speechSynthesis?.speak(u)}catch{}
+ updateVoiceHint();
+}
+for(const type of ['pointerdown','touchend','keydown'])document.addEventListener(type,unlockSpeech,{capture:true,passive:true});
+$('#voiceUnlock').onclick=unlockSpeech;
+// v2.2.1: la pantalla no se apaga mientras la cámara está encendida (señas sin tocar el teléfono).
+let wakeLock=null;
+async function keepScreenOn(on){
+ try{
+  if(on&&!wakeLock&&navigator.wakeLock&&!document.hidden){const w=await navigator.wakeLock.request('screen');if(!stream){w.release();return}wakeLock=w;w.addEventListener?.('release',()=>{if(wakeLock===w)wakeLock=null})}
+  if(!on&&wakeLock){const w=wakeLock;wakeLock=null;await w.release()}
+ }catch{wakeLock=null}
+}
 
 function updateHands(result){
  const valid=(result.landmarks||[]).filter(h=>h.length===21&&h.every(p=>[p.x,p.y,p.z].every(Number.isFinite)));
@@ -67,42 +90,64 @@ function updateHands(result){
 }
 $('#toggleOverlay').onclick=()=>{overlayEnabled=!overlayEnabled;$('#toggleOverlay').setAttribute('aria-checked',String(overlayEnabled));$('#toggleOverlay').textContent=overlayEnabled?'ON':'OFF';updateHands(latestDetection?.result||{landmarks:[]})};
 function stopCamera(){
- cameraRequest++;visualTracking.clear();cancelCapture();visualTracking.clear();pauseRecognition();loopId++;if(rafId!==null)cancelAnimationFrame(rafId);rafId=null;latestDetection=null;lastVideoTime=-1;lastSampleAt=0;lastCompletedAt=0;bufferTimes=[];liveLandmarksBuffer=[];liveObservations=[];observationClock.reset();handTracker.reset();handRecovery.reset();coach.reset();
+ cameraRequest++;visualTracking.clear();cancelCapture();visualTracking.clear();pauseRecognition();loopId++;if(rafId!==null)cancelAnimationFrame(rafId);rafId=null;latestDetection=null;lastVideoTime=-1;lastSampleAt=0;lastCompletedAt=0;bufferTimes=[];liveLandmarksBuffer=[];liveObservations=[];observationClock.reset();signGate.reset();handTracker.reset();handRecovery.reset();coach.reset();
  if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}camera.srcObject=null;
  cameraBtn.textContent='📷 Cámara ON';cameraStatus.textContent='⚫ Cámara desactivada';flipBtn.disabled=true;$('#cameraEmpty').hidden=false;$('.videoWrap').classList.add('idle');updateHands({landmarks:[]});
+ keepScreenOn(false);updateVoiceHint();
 }
 async function startCamera(){
  if(cameraBusy)return false;cameraBusy=true;cameraBtn.disabled=true;const request=++cameraRequest;let opened=null;
  try{
- pauseRecognition();loopId++;if(rafId!==null)cancelAnimationFrame(rafId);latestDetection=null;lastVideoTime=-1;lastSampleAt=0;lastCompletedAt=0;bufferTimes=[];liveLandmarksBuffer=[];liveObservations=[];observationClock.reset();handTracker.reset();handRecovery.reset();coach.reset();
+ pauseRecognition();loopId++;if(rafId!==null)cancelAnimationFrame(rafId);latestDetection=null;lastVideoTime=-1;lastSampleAt=0;lastCompletedAt=0;bufferTimes=[];liveLandmarksBuffer=[];liveObservations=[];observationClock.reset();signGate.reset();handTracker.reset();handRecovery.reset();coach.reset();
  if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;
  opened=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing,width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30,max:30}},audio:false});
  if(request!==cameraRequest){opened.getTracks().forEach(t=>t.stop());return false}
  stream=opened;camera.srcObject=stream;await camera.play();if(request!==cameraRequest||!stream)return false;cameraBtn.disabled=false;$('#cameraEmpty').hidden=true;$('.videoWrap').classList.remove('idle');fitCamera();$('.videoWrap').classList.toggle('rear',facing==='environment');
- cameraBtn.textContent='⏹ Cámara OFF';cameraStatus.textContent='🟢 Cámara activa';flipBtn.disabled=false;$('#handsStatus').textContent='Preparando detección…';
+ cameraBtn.textContent='⏹ Cámara OFF';cameraStatus.textContent='🟢 Cámara activa';flipBtn.disabled=false;$('#handsStatus').textContent='Preparando detección…';keepScreenOn(true);
  await vision();if(request!==cameraRequest||!stream)return false;
  const id=++loopId;rafId=requestAnimationFrame(()=>loop(id));return true;
- }catch(e){opened?.getTracks().forEach(t=>t.stop());stopCamera();confEl.textContent='No se pudo iniciar la cámara o el detector. Revisa permisos y conexión.';return false}
+ }catch(e){opened?.getTracks().forEach(t=>t.stop());stopCamera();
+ // Permiso negado: no se vuelve a pedir solo (se pide otra vez al tocar Iniciar reconocimiento o Cámara ON).
+ const denied=e?.name==='NotAllowedError'||e?.name==='SecurityError';if(denied)cameraBlocked=true;
+ confEl.textContent=denied?'La cámara no tiene permiso. Permítelo en el navegador y toca 🤟 Iniciar reconocimiento.':'No se pudo iniciar la cámara o el detector. Revisa permisos y conexión.';return false}
  finally{cameraBusy=false;cameraBtn.disabled=false}
 }
-cameraBtn.onclick=()=>stream?stopCamera():startCamera();
+// v2.2.1: Cámara OFF la deja apagada (hasta tocar Cámara ON o Iniciar). Cámara ON también inicia el reconocimiento.
+cameraBtn.onclick=()=>{
+ if(stream){autoCamera=false;stopCamera();return}
+ autoCamera=true;cameraBlocked=false;
+ startCamera().then(ok=>{if(ok&&autoRecognize&&activeTab==='signs')startRecognizing()});
+};
 flipBtn.onclick=async()=>{if(!stream||cameraBusy)return;cancelCapture();facing=facing==='user'?'environment':'user';await startCamera()};
 let previousVideoAspect=null;
 function fitCamera(){if(camera.videoWidth&&camera.videoHeight){const aspect=camera.videoWidth/camera.videoHeight;if(previousVideoAspect&&Math.abs(aspect-previousVideoAspect)>.001){visualTracking.clear();handTracker.reset();handRecovery.reset();coach.reset();liveBuffer=[];bufferTimes=[];liveLandmarksBuffer=[];liveObservations=[];signGate.interrupt();cancelCapture()}previousVideoAspect=aspect;$('.videoWrap').style.aspectRatio=camera.videoWidth+'/'+camera.videoHeight}}
 camera.addEventListener('resize',fitCamera);
 function renderSignTranscript(){
- if(!signTranscript.length){resultEl.textContent='Esperando seña…';return}
- resultEl.replaceChildren();for(const label of signTranscript){const line=document.createElement('div');line.className='signTranscriptLine';line.textContent=label;resultEl.appendChild(line)}
+ // La frase que se está armando va sin punto final («Hola, ¿cómo estás? …»).
+ const open=sentence.open?sentence.current().text.replace(/\.$/,''):'';
+ if(!signTranscript.length&&!open){resultEl.textContent='Esperando seña…';return}
+ resultEl.replaceChildren();for(const text of signTranscript){const line=document.createElement('div');line.className='signTranscriptLine';line.textContent=text;resultEl.appendChild(line)}
+ if(open){const line=document.createElement('div');line.className='signTranscriptLine open';line.textContent=open+' …';resultEl.appendChild(line)}
  resultEl.scrollTop=resultEl.scrollHeight;
 }
-function appendRecognizedSign(label){if(!label)return;signTranscript.push(label);renderSignTranscript()}
-$('#clearSigns').onclick=()=>{signTranscript.length=0;renderSignTranscript();confEl.textContent='Transcripción de señas limpia.'};
+function handleRecognizedSign(label,tone){
+ if(!label)return;sentence.add(label,tone,performance.now());renderSignTranscript();
+ if(voiceMode==='sign')speakSign(label,withTone(label,tone).speech);
+}
+function closeSentence(){
+ if(!sentence.open)return;
+ const s=sentence.close();signTranscript.push(s.text);renderSignTranscript();
+ if(voiceMode==='sentence')speakSign(s.speech,s.speech);
+}
+const voiceModeEl=$('#voiceMode');voiceModeEl.value=voiceMode;
+voiceModeEl.onchange=()=>{voiceMode=voiceModeEl.value==='sign'?'sign':'sentence';try{localStorage.setItem('conectalsch-voz',voiceMode)}catch{}};
+$('#clearSigns').onclick=()=>{signTranscript.length=0;sentence.reset();renderSignTranscript();confEl.textContent='Transcripción de señas limpia.'};
 let rejectionNotice=null;
 function showRecognition(out,match={},hands=null){
  resultEl.classList.toggle('empty',!hasSignTemplates());
  if(!trainingReady){resultEl.textContent=trainingLoadError?'No se pudieron cargar Mis señas':'Cargando Mis señas…';confEl.textContent=trainingLoadError;return}
  if(!hasSignTemplates()){resultEl.textContent=personalSamples.length?'Tus señas están desactivadas':'Aún no tienes señas entrenadas.';confEl.textContent=personalSamples.length?'Actívalas desde Mis señas.':'Agrega una desde Mis señas.';return}
- if(out.speak){const toned=withTone(out.label,out.tone);appendRecognizedSign(toned.text);speakSign(out.label,toned.speech)}else if(!signTranscript.length)renderSignTranscript();
+ if(out.speak)handleRecognizedSign(out.label,out.tone);else if(!signTranscript.length&&!sentence.open)renderSignTranscript();
  // Detection uncertainty belongs in the small status only; never overwrite a
  // confirmed transcription with 'No estoy seguro' or 'No se detectan manos'.
  if(out.speak||!recognizing||match.reason==='Detectando movimiento…')rejectionNotice=null;
@@ -117,12 +162,40 @@ function renderDiagnostic(){
 }
 $('#toggleDiagnostics').onclick=()=>{diagnosticEnabled=!diagnosticEnabled;$('#toggleDiagnostics').setAttribute('aria-checked',String(diagnosticEnabled));$('#toggleDiagnostics').textContent=diagnosticEnabled?'ON':'OFF';$('#diagnosticValues').hidden=!diagnosticEnabled;renderDiagnostic()};
 
-function pauseRecognition(){recognizing=false;earlyRecognizer.reset();liveBuffer=[];bufferTimes=[];liveLandmarksBuffer=[];liveObservations=[];motionEvent.reset();lastDiagnostic={reason:'Reconocimiento detenido'};renderDiagnostic();signGate.interrupt();window.speechSynthesis?.cancel();$('#startRecognition').textContent='🤟 Iniciar reconocimiento';showRecognition({kind:'waiting'})}
-$('#startRecognition').onclick=()=>{
- if(capturing||cameraBusy)return;if(!hasSignTemplates()){showRecognition({kind:'waiting'});return}if(recognizing){pauseRecognition();return}
- if(!stream||!videoHands){confEl.textContent='Primero activa la cámara y espera el detector.';return}
+function pauseRecognition(){recognizing=false;earlyRecognizer.reset();closeSentence();liveBuffer=[];bufferTimes=[];liveLandmarksBuffer=[];liveObservations=[];motionEvent.reset();lastDiagnostic={reason:'Reconocimiento detenido'};renderDiagnostic();signGate.interrupt();window.speechSynthesis?.cancel();$('#startRecognition').textContent='🤟 Iniciar reconocimiento';showRecognition({kind:'waiting'});updateVoiceHint()}
+// v2.2.1: automático. Al abrir Señas (o volver a la app) la cámara y el reconocimiento parten solos
+// si tienes señas grabadas. Un solo toque en «Iniciar reconocimiento» enciende la cámara si hace falta.
+let autoCamera=true,autoRecognize=true,cameraBlocked=false;
+function startRecognizing(){
+ if(recognizing||capturing||!stream||!videoHands||!hasSignTemplates())return false;
  if(!visualTracking.enabled)visualTracking.enable().then(()=>{syncVisualButton();updateHands(latestDetection?.result||{landmarks:[]})});
- recognizing=true;earlyRecognizer.reset();liveBuffer=[];bufferTimes=[];liveLandmarksBuffer=[];liveObservations=[];motionEvent.reset();signGate.interrupt();$('#startRecognition').textContent='⏹ Parar reconocimiento';showRecognition({kind:'waiting'});
+ recognizing=true;earlyRecognizer.reset();liveBuffer=[];bufferTimes=[];liveLandmarksBuffer=[];liveObservations=[];motionEvent.reset();signGate.interrupt();$('#startRecognition').textContent='⏹ Parar reconocimiento';showRecognition({kind:'waiting'});updateVoiceHint();
+ return true;
+}
+async function ensureRecognition(){
+ if(startingRecognition||recognizing||capturing||!hasSignTemplates())return;
+ startingRecognition=true;
+ try{
+  if(!stream){
+   const opening=startCamera();
+   $('#startRecognition').textContent='⏳ Encendiendo la cámara…';confEl.textContent='Encendiendo la cámara…';
+   if(!await opening)return;
+  }
+  if(autoRecognize&&activeTab==='signs')startRecognizing();
+ }finally{startingRecognition=false;if(!recognizing)$('#startRecognition').textContent='🤟 Iniciar reconocimiento'}
+}
+function autoStart(){
+ if(activeTab!=='signs'||document.hidden||capturing||!trainingReady||!hasSignTemplates())return;
+ if(!stream){if(autoCamera&&!cameraBlocked&&!cameraBusy)ensureRecognition();return}
+ if(autoRecognize&&!recognizing&&!cameraBusy)startRecognizing();
+}
+$('#startRecognition').onclick=()=>{
+ if(capturing||startingRecognition)return;
+ if(recognizing){autoRecognize=false;pauseRecognition();return}
+ autoRecognize=true;autoCamera=true;cameraBlocked=false;
+ if(!hasSignTemplates()){showRecognition({kind:'waiting'});return}
+ if(stream&&!cameraBusy){startRecognizing();return}
+ ensureRecognition();
 };
 function loop(id){
  if(!stream||id!==loopId)return;
@@ -158,7 +231,8 @@ function loop(id){
    if(event.state==='MOVING'){
      match={kind:'waiting',reason:'Detectando movimiento…'};
      // v2.1: no esperar a que pares o bajes las manos.
-     const early=dynamicTemplates.some(t=>t.metadata?.captureMode==='dynamic')?earlyRecognizer.step(motionEvent,now,obs=>matchPersonalWindow([],[],dynamicTemplates,aspect,[],{eventComplete:true,observations:obs})):null;
+     // v2.2: también encadena señas sin pausa (compare con label: solo esa seña; spot: buscar al final).
+     const early=dynamicTemplates.some(t=>t.metadata?.captureMode==='dynamic')?earlyRecognizer.step(motionEvent,now,(obs,{label=null,spot=false}={})=>matchPersonalWindow([],[],label?dynamicTemplates.filter(t=>t.label===label):dynamicTemplates,aspect,[],{eventComplete:true,observations:obs,spot})):null;
      if(early){match=early;toneFrames=early.frames}
    }
  }
@@ -166,16 +240,25 @@ function loop(id){
    const ef=event.completed.frames.map(x=>x.feature),et=event.completed.frames.map(x=>x.time),el=event.completed.frames.map(x=>x.hands);
    const ev=event.completed.frames.map(x=>x.visual||null);
    toneFrames=event.completed.frames.map(x=>x.multimodal);
-   if(earlyRecognizer.alreadySaid(event.completed.frames[0].time)){match={kind:'waiting',reason:'Ya dicha durante el movimiento'};if(f)signGate.hold(earlyRecognizer.lastLabel,f)}
-   else match=dynamicTemplates.length?matchPersonalWindow(ef,et,dynamicTemplates,aspect,el,{eventComplete:true,visualFrames:ev,observations:event.completed.frames.map(x=>x.multimodal)}):match;
+   // v2.2: si ya se dijo alguna seña durante el movimiento, se compara solo lo que quedó después.
+   const all=event.completed.frames,rest=earlyRecognizer.remainder(all);
+   if(rest&&rest!==all)toneFrames=rest.map(x=>x.multimodal);
+   if(!rest){match={kind:'waiting',reason:'Ya dicha durante el movimiento'};if(f)signGate.hold(earlyRecognizer.lastLabel,f)}
+   else if(rest!==all){
+     match=dynamicTemplates.length?matchPersonalWindow([],[],dynamicTemplates,aspect,[],{eventComplete:true,observations:rest.map(x=>x.multimodal),spot:true}):match;
+     if(match.kind==='candidate'&&match.label===earlyRecognizer.current){match={kind:'waiting',reason:'Ya dicha durante el movimiento'};if(f)signGate.hold(earlyRecognizer.lastLabel,f)}
+     else if(match.kind==='candidate')match.eventId=event.completed.id+':resto';
+   }
+   else match=dynamicTemplates.length?matchPersonalWindow(ef,et,dynamicTemplates,aspect,el,{eventComplete:true,visualFrames:ev,observations:all.map(x=>x.multimodal)}):match;
    liveBuffer=[];bufferTimes=[];liveLandmarksBuffer=[];liveObservations=[];
  }
- if(event.completed&&!match.early)match.eventId=event.completed.id;
+ if(event.completed&&!match.early&&!match.eventId)match.eventId=event.completed.id;
  if(event.aborted){const said=wasMoving&&earlyRecognizer.alreadySaid(startBefore);if(wasMoving)earlyRecognizer.ended(startBefore,/final estable/.test(event.aborted)?'timeout':'other',now);match=said?{kind:'waiting',reason:'Ya dicha durante el movimiento'}:{kind:'uncertain',reason:event.aborted}}
  const out=signGate.step({now:clock.time,hands:!!f,pose:f,match});
  if(out.speak)out.tone=expressionReader.toneOf(toneFrames.filter(Boolean));
  lastDiagnostic={match,kind:out.kind,inferenceMs:completed-now,reason:!f?'No se detectan manos':out.speak?'Seña confirmada':out.kind==='confirmed'?'Confirmada; voz ya emitida':signGate.latched?'Voz bloqueada hasta retirar o cambiar la mano':match.kind==='candidate'?'Pendiente de estabilidad':match.reason};
  if(out.clearBuffer){liveBuffer=[];bufferTimes=[];liveLandmarksBuffer=[];liveObservations=[];lastDiagnostic.reason='Cambio de manos; reuniendo una nueva secuencia'}showRecognition(out,match,!!f);
+ if(sentence.shouldClose(performance.now(),motionEvent.state==='MOVING'))closeSentence();
  }else lastDiagnostic={reason:'Reconocimiento detenido',inferenceMs:completed-now};
  renderDiagnostic();lastCompletedAt=performance.now();observationClock.finish(lastCompletedAt);
  }
@@ -401,12 +484,13 @@ $('#testSigns').onclick=async()=>{
 };
 
 // Personal data is the only recognition source. Never read the retired original caches.
-Promise.allSettled([initTraining(),loadSignSettings()]).then(()=>{refreshDictionary()});
-document.addEventListener("visibilitychange",()=>{if(document.hidden){stopCamera();stopListening()}});
+Promise.allSettled([initTraining(),loadSignSettings()]).then(()=>{refreshDictionary();autoStart()});
+document.addEventListener("visibilitychange",()=>{if(document.hidden){stopCamera();stopListening()}else autoStart()});
+window.addEventListener?.('pageshow',e=>{if(e.persisted)autoStart()});
 
 function stopListening(){wantListening=false;clearTimeout(listenRestart);listening=false;try{rec?.stop()}catch{}setListeningUI(false)}
 const tabs=['signs','listen','samples'];
-function selectTab(name){if(!tabs.includes(name))return;if(activeTab==='signs'&&name!=='signs')stopCamera();if(activeTab==='listen'&&name!=='listen')stopListening();activeTab=name;for(const id of tabs){$('#panel-'+id).hidden=id!==name;const button=$('#tab-'+id);button.setAttribute('aria-selected',String(id===name));button.tabIndex=id===name?0:-1}window.scrollTo(0,0)}
+function selectTab(name){if(!tabs.includes(name))return;if(activeTab==='signs'&&name!=='signs')stopCamera();if(activeTab==='listen'&&name!=='listen')stopListening();activeTab=name;for(const id of tabs){$('#panel-'+id).hidden=id!==name;const button=$('#tab-'+id);button.setAttribute('aria-selected',String(id===name));button.tabIndex=id===name?0:-1}window.scrollTo(0,0);if(name==='signs')autoStart()}
 for(const name of tabs)$('#tab-'+name).onclick=()=>selectTab(name);
 $('.main-nav').onkeydown=e=>{let i=tabs.indexOf(document.activeElement.id?.replace('tab-',''));if(i<0)return;if(e.key==='ArrowRight')i=(i+1)%tabs.length;else if(e.key==='ArrowLeft')i=(i+tabs.length-1)%tabs.length;else if(e.key==='Home')i=0;else if(e.key==='End')i=tabs.length-1;else return;e.preventDefault();selectTab(tabs[i]);$('#tab-'+tabs[i]).focus()};
 $('#trainShortcut').onclick=()=>{selectTab('samples');$('#trainingDetails').open=true;$('#signName').focus()};
